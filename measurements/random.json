@@ -1,0 +1,262 @@
+{
+  "input": "random-64MiB.bin",
+  "input_bytes": 67108864,
+  "store_bytes": 67878912,
+  "block_bytes": 65536,
+  "cache_mib": 16,
+  "read_bytes": 4096,
+  "ops": 12000,
+  "repeats": 3,
+  "seed": 20261214,
+  "python": "3.14.6",
+  "os": "Windows-11-10.0.26300-SP0",
+  "zstd": "1.5.7",
+  "methodology": [
+    "Fresh process per method and workload. OS file cache not flushed.",
+    "Aligned 4 KiB reads with replacement. Hot draws 95% from the first 8 MiB and the rest from all full pages. Uniform draws from all full pages.",
+    "First and warm traces use the same offsets. Timings include CRC32 over all returned bytes. Setup and full SHA-256 scans are separate.",
+    "Peak working set includes interpreter and mapped pages. Private commit is sampled after the last trace. System file cache is not charged here."
+  ],
+  "build": {
+    "create_ms": 323.1669,
+    "peak_working_set_bytes": 30830592,
+    "working_set_bytes": 28782592,
+    "private_commit_bytes": 18034688
+  },
+  "scan_file": {
+    "setup_ms": 0.0996,
+    "scan_ms": 53.9184,
+    "sha256": "1af2175db682f312bb8d6103384ffa508392f3f10f49108b13195fae8355a991",
+    "peak_working_set_bytes": 26075136,
+    "working_set_bytes": 25104384,
+    "private_commit_bytes": 16449536
+  },
+  "scan_store": {
+    "setup_ms": 21.0352,
+    "scan_ms": 89.6369,
+    "sha256": "1af2175db682f312bb8d6103384ffa508392f3f10f49108b13195fae8355a991",
+    "peak_working_set_bytes": 47300608,
+    "working_set_bytes": 46329856,
+    "private_commit_bytes": 35905536
+  },
+  "verified_sha256": true,
+  "verified_crc32": true,
+  "trials": {
+    "hot": {
+      "uncached": {
+        "setup_ms": 20.118,
+        "first_ms": 438.2052,
+        "warm_ms": [
+          499.41,
+          467.9868,
+          512.3593
+        ],
+        "warm_median_ms": 499.41,
+        "crc32": "7e033d5c",
+        "peak_working_set_bytes": 29687808,
+        "working_set_bytes": 29687808,
+        "private_commit_bytes": 19230720,
+        "cache_bytes": 0,
+        "stats": {
+          "hot_hits": 0,
+          "warm_hits": 0,
+          "disk_reads": 48000,
+          "dirty_hits": 0,
+          "promotions": 0,
+          "staged_pages": 0,
+          "commits": 0,
+          "hot_bytes": 0,
+          "warm_bytes": 0,
+          "dirty_bytes": 0,
+          "cache_bytes": 0,
+          "size": 67108864,
+          "block_size": 65536,
+          "pages": 1024,
+          "unique_stored_blocks": 1024
+        }
+      },
+      "foldram": {
+        "setup_ms": 23.4685,
+        "first_ms": 48.0084,
+        "warm_ms": [
+          34.6641,
+          34.2045,
+          33.2562
+        ],
+        "warm_median_ms": 34.2045,
+        "crc32": "7e033d5c",
+        "peak_working_set_bytes": 46391296,
+        "working_set_bytes": 46391296,
+        "private_commit_bytes": 35962880,
+        "cache_bytes": 16777216,
+        "stats": {
+          "hot_hits": 45850,
+          "warm_hits": 216,
+          "disk_reads": 1934,
+          "dirty_hits": 0,
+          "promotions": 216,
+          "staged_pages": 0,
+          "commits": 0,
+          "hot_bytes": 11141120,
+          "warm_bytes": 5636096,
+          "dirty_bytes": 0,
+          "cache_bytes": 16777216,
+          "size": 67108864,
+          "block_size": 65536,
+          "pages": 1024,
+          "unique_stored_blocks": 1024
+        }
+      },
+      "file": {
+        "setup_ms": 0.1751,
+        "first_ms": 47.1146,
+        "warm_ms": [
+          54.6856,
+          59.341,
+          63.4497
+        ],
+        "warm_median_ms": 59.341,
+        "crc32": "7e033d5c",
+        "peak_working_set_bytes": 26042368,
+        "working_set_bytes": 25411584,
+        "private_commit_bytes": 16568320
+      },
+      "mmap": {
+        "setup_ms": 0.3766,
+        "first_ms": 12.3624,
+        "warm_ms": [
+          6.734,
+          10.2629,
+          7.8093
+        ],
+        "warm_median_ms": 7.8093,
+        "crc32": "7e033d5c",
+        "peak_working_set_bytes": 35889152,
+        "working_set_bytes": 35889152,
+        "private_commit_bytes": 15822848
+      },
+      "ram": {
+        "setup_ms": 20.6028,
+        "first_ms": 7.1677,
+        "warm_ms": [
+          5.8056,
+          6.254,
+          5.9041
+        ],
+        "warm_median_ms": 5.9041,
+        "crc32": "7e033d5c",
+        "peak_working_set_bytes": 92487680,
+        "working_set_bytes": 92487680,
+        "private_commit_bytes": 83763200
+      }
+    },
+    "uniform": {
+      "ram": {
+        "setup_ms": 21.0236,
+        "first_ms": 8.363,
+        "warm_ms": [
+          7.7441,
+          7.7267,
+          7.8195
+        ],
+        "warm_median_ms": 7.7441,
+        "crc32": "ba81198b",
+        "peak_working_set_bytes": 92442624,
+        "working_set_bytes": 92442624,
+        "private_commit_bytes": 83394560
+      },
+      "mmap": {
+        "setup_ms": 0.1628,
+        "first_ms": 18.0621,
+        "warm_ms": [
+          7.6797,
+          7.8413,
+          7.6305
+        ],
+        "warm_median_ms": 7.6797,
+        "crc32": "ba81198b",
+        "peak_working_set_bytes": 59944960,
+        "working_set_bytes": 59944960,
+        "private_commit_bytes": 15589376
+      },
+      "file": {
+        "setup_ms": 0.1127,
+        "first_ms": 47.0268,
+        "warm_ms": [
+          47.3811,
+          54.6881,
+          48.5212
+        ],
+        "warm_median_ms": 48.5212,
+        "crc32": "ba81198b",
+        "peak_working_set_bytes": 26157056,
+        "working_set_bytes": 25534464,
+        "private_commit_bytes": 16306176
+      },
+      "foldram": {
+        "setup_ms": 23.2407,
+        "first_ms": 433.8359,
+        "warm_ms": [
+          418.8411,
+          408.2334,
+          408.4183
+        ],
+        "warm_median_ms": 408.4183,
+        "crc32": "ba81198b",
+        "peak_working_set_bytes": 46419968,
+        "working_set_bytes": 46419968,
+        "private_commit_bytes": 35942400,
+        "cache_bytes": 16777216,
+        "stats": {
+          "hot_hits": 8028,
+          "warm_hits": 4176,
+          "disk_reads": 35796,
+          "dirty_hits": 0,
+          "promotions": 4176,
+          "staged_pages": 0,
+          "commits": 0,
+          "hot_bytes": 11141120,
+          "warm_bytes": 5636096,
+          "dirty_bytes": 0,
+          "cache_bytes": 16777216,
+          "size": 67108864,
+          "block_size": 65536,
+          "pages": 1024,
+          "unique_stored_blocks": 1024
+        }
+      },
+      "uncached": {
+        "setup_ms": 31.5837,
+        "first_ms": 509.7232,
+        "warm_ms": [
+          452.2399,
+          479.2305,
+          453.8052
+        ],
+        "warm_median_ms": 453.8052,
+        "crc32": "ba81198b",
+        "peak_working_set_bytes": 29491200,
+        "working_set_bytes": 29491200,
+        "private_commit_bytes": 19042304,
+        "cache_bytes": 0,
+        "stats": {
+          "hot_hits": 0,
+          "warm_hits": 0,
+          "disk_reads": 48000,
+          "dirty_hits": 0,
+          "promotions": 0,
+          "staged_pages": 0,
+          "commits": 0,
+          "hot_bytes": 0,
+          "warm_bytes": 0,
+          "dirty_bytes": 0,
+          "cache_bytes": 0,
+          "size": 67108864,
+          "block_size": 65536,
+          "pages": 1024,
+          "unique_stored_blocks": 1024
+        }
+      }
+    }
+  }
+}

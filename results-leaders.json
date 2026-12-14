@@ -1,0 +1,95 @@
+{
+  "python": "3.14.6",
+  "os": "Windows-11-10.0.26300-SP0",
+  "zstd": "1.5.7",
+  "input": "world_leaders",
+  "input_bytes": 46968181,
+  "sha256": "ba646c174ebd92e3f13cb603d47a8d8f18008d38b840fc44f24c7ab0ebcdb3c6",
+  "verified_sha256": true,
+  "ranges_checked": 100,
+  "range_bytes": 4096,
+  "random_seed": 42,
+  "fold_bytes": 2285788,
+  "fold_pack_ms": 1371.3241,
+  "fold_stats": {
+    "original_bytes": 46968181,
+    "sha256": "ba646c174ebd92e3f13cb603d47a8d8f18008d38b840fc44f24c7ab0ebcdb3c6",
+    "leaves": 18377,
+    "rules": 18705,
+    "height": 9,
+    "pages": 400,
+    "unique_leaf_bytes": 25644959,
+    "line_aligned": true
+  },
+  "whole_file_zstd_bytes": {
+    "3": 2116244,
+    "19": 588971
+  },
+  "pattern": "President",
+  "overlapping": true,
+  "method": "Separate processes. First query includes open/load, excludes imports. Seven repeats on the same object. OS cache not flushed. Windows peak working set includes interpreter, excludes packing.",
+  "raw": {
+    "method": "bytes.count",
+    "matches": 15452,
+    "load_and_first_ms": 82.0285,
+    "warm_median_ms": 66.5994,
+    "warm_ms": [
+      68.233,
+      65.3065,
+      65.0443,
+      65.7905,
+      66.5994,
+      68.5623,
+      70.3446
+    ],
+    "peak_working_set_bytes": 71421952
+  },
+  "stream": {
+    "method": "1 MiB reads + bytes.count",
+    "matches": 15452,
+    "load_and_first_ms": 98.0078,
+    "warm_median_ms": 100.2966,
+    "warm_ms": [
+      100.2966,
+      109.8985,
+      102.1171,
+      103.4096,
+      96.7671,
+      93.7681,
+      94.8972
+    ],
+    "peak_working_set_bytes": 27217920
+  },
+  "zstd19": {
+    "method": "ZstdFile 1 MiB reads + bytes.count",
+    "matches": 15452,
+    "load_and_first_ms": 132.7673,
+    "warm_median_ms": 128.2379,
+    "warm_ms": [
+      128.2379,
+      120.1966,
+      120.5878,
+      127.4342,
+      139.9186,
+      142.2732,
+      131.1225
+    ],
+    "peak_working_set_bytes": 37453824
+  },
+  "fold": {
+    "method": "Archive.count",
+    "matches": 15452,
+    "load_and_first_ms": 74.4295,
+    "warm_median_ms": 29.9526,
+    "warm_ms": [
+      29.4491,
+      29.9526,
+      30.7581,
+      35.9962,
+      28.5166,
+      32.9451,
+      28.8467
+    ],
+    "peak_working_set_bytes": 33542144
+  }
+}

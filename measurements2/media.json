@@ -1,0 +1,52 @@
+{
+  "python": "3.14.6",
+  "os": "Windows-11-10.0.26300-SP0",
+  "ffmpeg": "ffmpeg version 9.0.2-full_build-www.gyan.dev Copyright (c) 2000-2026 the FFmpeg developers",
+  "ffprobe": "ffprobe version 9.0.2-full_build-www.gyan.dev Copyright (c) 2007-2026 the FFmpeg developers",
+  "seek_s": 3,
+  "decoded_duration_s": 1,
+  "cache_bytes": 2097152,
+  "method": "Pack each 5 s fixture, remove the original, probe and decode via loopback HTTP.",
+  "wav_pcm_s16le_mono_48000": {
+    "source_bytes": 480044,
+    "expected_bytes": 96000,
+    "expected_sha256": "31db2ebb1ae6f0a75aea34dd46bfa8175e5f2d65b53d6fc642abb2eb98112abc",
+    "readers": {
+      ".fram": {
+        "archive_bytes": 258048,
+        "duration_s": 5.0,
+        "decoded_bytes": 96000,
+        "sha256": "31db2ebb1ae6f0a75aea34dd46bfa8175e5f2d65b53d6fc642abb2eb98112abc",
+        "exact_match": true
+      },
+      ".frx": {
+        "archive_bytes": 260789,
+        "duration_s": 5.0,
+        "decoded_bytes": 96000,
+        "sha256": "31db2ebb1ae6f0a75aea34dd46bfa8175e5f2d65b53d6fc642abb2eb98112abc",
+        "exact_match": true
+      }
+    }
+  },
+  "mp4_yuv420p_320x180_24fps": {
+    "source_bytes": 495707,
+    "expected_bytes": 2073600,
+    "expected_sha256": "bb45555e570ff4ca410d2dbb61def7f72e6f23365e80f5edf657f235e88b2056",
+    "readers": {
+      ".fram": {
+        "archive_bytes": 536576,
+        "duration_s": 5.0,
+        "decoded_bytes": 2073600,
+        "sha256": "bb45555e570ff4ca410d2dbb61def7f72e6f23365e80f5edf657f235e88b2056",
+        "exact_match": true
+      },
+      ".frx": {
+        "archive_bytes": 494319,
+        "duration_s": 5.0,
+        "decoded_bytes": 2073600,
+        "sha256": "bb45555e570ff4ca410d2dbb61def7f72e6f23365e80f5edf657f235e88b2056",
+        "exact_match": true
+      }
+    }
+  }
+}
