@@ -1,0 +1,1494 @@
+{
+  "python": "3.14.6",
+  "duckdb": "2.0.1",
+  "pyarrow": "26.0.1",
+  "numpy": "2.5.5",
+  "zstd": "1.5.7",
+  "pyzstd": "0.20.1",
+  "seed": 20261214,
+  "order_seed": 20261216,
+  "warm_repeats": 15,
+  "methodology": [
+    "All archives restore the identical signed int32 triples. Ordered sales is a stable sort by store before any encoding. Sorting time excluded for every format.",
+    "Creation starts with RAM-resident raw bytes, includes conversion and writing. FRQ performs its own fsync. Single build per format.",
+    "FRQ 65536 rows/block, native C extension. Parquet 65536 rows/group, dictionary enabled with statistics, ZSTD 3 or Snappy. DuckDB SQL prepared, one thread unless _8 (eight). pq_resident_8 materializes Parquet ZSTD in DuckDB once.",
+    "Raw int32 rows and compact int16 columns use query_scan.c -O3 -mcpu=native. Zstd level 3 and Seekable Zstd level 3 / 64 KiB both fully decoded from resident bytes using ZSTD_decompress 1.5.7 with known output size per query, then the same int32 C scan. zstd_once retains all rows in RAM.",
+    "Each reader runs in a fresh process. Imports separate. Setup + first broad is measured before other filters. Peak working set includes interpreter, imports and resident mappings. OS cache not flushed.",
+    "Triple (a,b,v), filter a >= s and b >= u. Selective uses a == s. Compute count, sum(v), min(v), max(v) plus sum(v*b) for weighted only. New parameters every pass, shuffled case order after first. Medians exclude first.",
+    "Data from deterministic sales generator and UCI Covertype (J. Blackard, 1998, CC BY 4.0, https://doi.org/10.24432/C50K5N), projected to aspect, slope, elevation."
+  ],
+  "uci_gzip_sha256": "614360d0257557dd1792834a85a1cdebfadc3c4f30b011d56afee7ffb5b15771",
+  "datasets": {
+    "terrain": {
+      "rows": 581012,
+      "columns": [
+        "aspect",
+        "slope",
+        "elevation"
+      ],
+      "files": {
+        "raw": {
+          "bytes": 6972144,
+          "build_ms": 0,
+          "recovered_sha256": "d061b7ad33a2e250b4d64ef7ef8efb4237808ac009e6cc0682a31f616c994c05"
+        },
+        "compact": {
+          "bytes": 3486072,
+          "build_ms": 49.187,
+          "recovered_sha256": "d061b7ad33a2e250b4d64ef7ef8efb4237808ac009e6cc0682a31f616c994c05"
+        },
+        "zstd": {
+          "bytes": 2425151,
+          "build_ms": 39.0322,
+          "recovered_sha256": "d061b7ad33a2e250b4d64ef7ef8efb4237808ac009e6cc0682a31f616c994c05"
+        },
+        "seek64": {
+          "bytes": 2553708,
+          "build_ms": 39.0673,
+          "recovered_sha256": "d061b7ad33a2e250b4d64ef7ef8efb4237808ac009e6cc0682a31f616c994c05",
+          "frames": 107
+        },
+        "pq_zstd": {
+          "bytes": 1830173,
+          "build_ms": 81.0084,
+          "recovered_sha256": "d061b7ad33a2e250b4d64ef7ef8efb4237808ac009e6cc0682a31f616c994c05",
+          "row_groups": 9,
+          "codecs": [
+            "ZSTD"
+          ]
+        },
+        "pq_snappy": {
+          "bytes": 1923725,
+          "build_ms": 30.1195,
+          "recovered_sha256": "d061b7ad33a2e250b4d64ef7ef8efb4237808ac009e6cc0682a31f616c994c05",
+          "row_groups": 9,
+          "codecs": [
+            "SNAPPY"
+          ]
+        },
+        "frq": {
+          "bytes": 1888757,
+          "build_ms": 41.3351,
+          "recovered_sha256": "d061b7ad33a2e250b4d64ef7ef8efb4237808ac009e6cc0682a31f616c994c05",
+          "row_groups": 9
+        }
+      },
+      "methods": {
+        "pq_zstd": {
+          "file": "pq_zstd",
+          "import_ms": 155.2826,
+          "pre_open_memory": {
+            "peak_working_set_bytes": 46452736,
+            "working_set_bytes": 36237312,
+            "private_commit_bytes": 25505792
+          },
+          "setup_ms": 32.3487,
+          "first_broad_including_setup_ms": 39.6754,
+          "cases": {
+            "broad": {
+              "first_ms": 7.3267,
+              "warm_ms": [
+                7.0546,
+                6.9308,
+                8.7659,
+                7.2607,
+                7.7056,
+                6.6609,
+                6.9401,
+                7.4652,
+                7.1681,
+                7.2201,
+                8.2286,
+                8.0257,
+                6.8536,
+                7.4187,
+                7.0946
+              ],
+              "median_ms": 7.2201
+            },
+            "selective": {
+              "first_ms": 5.7808,
+              "warm_ms": [
+                6.5751,
+                4.8601,
+                7.2442,
+                7.2872,
+                5.1718,
+                4.8341,
+                5.2205,
+                5.2603,
+                5.5482,
+                5.2148,
+                5.6652,
+                5.7511,
+                5.4726,
+                4.778,
+                5.0755
+              ],
+              "median_ms": 5.2603
+            },
+            "weighted": {
+              "first_ms": 8.1554,
+              "warm_ms": [
+                7.6289,
+                7.526,
+                9.0258,
+                7.4394,
+                8.0315,
+                9.0579,
+                7.3932,
+                7.1208,
+                7.053,
+                7.1263,
+                7.4587,
+                9.8046,
+                7.0602,
+                7.1884,
+                7.3531
+              ],
+              "median_ms": 7.4394
+            }
+          },
+          "peak_working_set_bytes": 63283200,
+          "working_set_bytes": 63283200,
+          "private_commit_bytes": 44093440
+        },
+        "pq_snappy": {
+          "file": "pq_snappy",
+          "import_ms": 151.5256,
+          "pre_open_memory": {
+            "peak_working_set_bytes": 47521792,
+            "working_set_bytes": 36171776,
+            "private_commit_bytes": 25858048
+          },
+          "setup_ms": 29.974,
+          "first_broad_including_setup_ms": 37.5125,
+          "cases": {
+            "broad": {
+              "first_ms": 7.5385,
+              "warm_ms": [
+                6.1902,
+                6.088,
+                5.8462,
+                5.8049,
+                5.5789,
+                7.1142,
+                5.9595,
+                5.7489,
+                6.2065,
+                6.6345,
+                6.1895,
+                8.2618,
+                8.5685,
+                7.5923,
+                9.8853
+              ],
+              "median_ms": 6.1902
+            },
+            "selective": {
+              "first_ms": 4.7981,
+              "warm_ms": [
+                4.128,
+                3.9895,
+                4.0244,
+                4.0341,
+                4.4037,
+                3.854,
+                3.9241,
+                4.1905,
+                4.2219,
+                5.212,
+                4.3256,
+                5.5836,
+                6.3801,
+                4.9405,
+                5.9834
+              ],
+              "median_ms": 4.2219
+            },
+            "weighted": {
+              "first_ms": 6.6259,
+              "warm_ms": [
+                6.9414,
+                6.3871,
+                6.0327,
+                5.9673,
+                6.049,
+                6.4322,
+                6.4539,
+                6.6084,
+                7.4437,
+                7.45,
+                6.6716,
+                7.7167,
+                7.4541,
+                9.9471,
+                11.9768
+              ],
+              "median_ms": 6.6716
+            }
+          },
+          "peak_working_set_bytes": 63123456,
+          "working_set_bytes": 63123456,
+          "private_commit_bytes": 43876352
+        },
+        "raw": {
+          "file": "raw",
+          "import_ms": 0.0014,
+          "pre_open_memory": {
+            "peak_working_set_bytes": 26034176,
+            "working_set_bytes": 26034176,
+            "private_commit_bytes": 17059840
+          },
+          "setup_ms": 4.3793,
+          "first_broad_including_setup_ms": 4.8961,
+          "cases": {
+            "broad": {
+              "first_ms": 0.5168,
+              "warm_ms": [
+                0.4829,
+                0.4624,
+                0.5169,
+                0.5264,
+                0.4766,
+                0.4816,
+                0.4616,
+                0.4599,
+                0.4598,
+                0.4628,
+                0.4689,
+                0.4698,
+                0.4838,
+                0.4622,
+                0.474
+              ],
+              "median_ms": 0.4698
+            },
+            "selective": {
+              "first_ms": 0.5299,
+              "warm_ms": [
+                0.4401,
+                0.4524,
+                0.4706,
+                0.9771,
+                0.4542,
+                0.4535,
+                0.4483,
+                0.4389,
+                0.4425,
+                0.4509,
+                0.4404,
+                0.4571,
+                0.4465,
+                0.4418,
+                0.4584
+              ],
+              "median_ms": 0.4509
+            },
+            "weighted": {
+              "first_ms": 0.5966,
+              "warm_ms": [
+                0.5481,
+                0.6038,
+                0.5712,
+                3.1734,
+                0.6314,
+                0.5523,
+                0.5505,
+                0.5475,
+                0.5489,
+                0.5551,
+                0.5449,
+                0.5675,
+                0.5486,
+                0.5728,
+                0.5473
+              ],
+              "median_ms": 0.5523
+            }
+          },
+          "peak_working_set_bytes": 33079296,
+          "working_set_bytes": 33079296,
+          "private_commit_bytes": 24072192
+        },
+        "zstd": {
+          "file": "zstd",
+          "import_ms": 1.5697,
+          "pre_open_memory": {
+            "peak_working_set_bytes": 26230784,
+            "working_set_bytes": 26230784,
+            "private_commit_bytes": 17399808
+          },
+          "setup_ms": 1.6863,
+          "first_broad_including_setup_ms": 8.957699999999999,
+          "cases": {
+            "broad": {
+              "first_ms": 7.2714,
+              "warm_ms": [
+                6.7765,
+                6.7958,
+                6.6556,
+                7.7019,
+                6.6953,
+                6.2926,
+                6.5356,
+                6.3595,
+                6.3309,
+                6.4227,
+                7.1237,
+                6.7745,
+                6.3882,
+                6.2778,
+                7.2516
+              ],
+              "median_ms": 6.6556
+            },
+            "selective": {
+              "first_ms": 6.5352,
+              "warm_ms": [
+                6.554,
+                6.4963,
+                6.5941,
+                6.6392,
+                6.8896,
+                6.8563,
+                6.2394,
+                6.4645,
+                6.3847,
+                7.4598,
+                7.3028,
+                6.4119,
+                6.2866,
+                6.667,
+                6.8214
+              ],
+              "median_ms": 6.5941
+            },
+            "weighted": {
+              "first_ms": 7.8493,
+              "warm_ms": [
+                6.7671,
+                7.0205,
+                6.5446,
+                6.4191,
+                6.4982,
+                6.5705,
+                6.3531,
+                6.7354,
+                6.5339,
+                7.4767,
+                6.9068,
+                6.9545,
+                6.7275,
+                6.4011,
+                6.6036
+              ],
+              "median_ms": 6.6036
+            }
+          },
+          "peak_working_set_bytes": 35794944,
+          "working_set_bytes": 28856320,
+          "private_commit_bytes": 19853312
+        },
+        "pq_snappy_8": {
+          "file": "pq_snappy",
+          "import_ms": 142.4177,
+          "pre_open_memory": {
+            "peak_working_set_bytes": 47607808,
+            "working_set_bytes": 36007936,
+            "private_commit_bytes": 25657344
+          },
+          "setup_ms": 28.9509,
+          "first_broad_including_setup_ms": 32.7522,
+          "cases": {
+            "broad": {
+              "first_ms": 3.8013,
+              "warm_ms": [
+                3.176,
+                4.1201,
+                3.5234,
+                3.7967,
+                3.5826,
+                4.2207,
+                3.2191,
+                3.1431,
+                3.666,
+                3.9193,
+                3.7879,
+                3.9942,
+                4.2804,
+                4.4659,
+                4.2825
+              ],
+              "median_ms": 3.7967
+            },
+            "selective": {
+              "first_ms": 2.7522,
+              "warm_ms": [
+                2.7995,
+                3.0536,
+                2.7887,
+                3.1668,
+                3.2257,
+                3.2691,
+                3.2437,
+                3.0598,
+                3.5957,
+                2.8554,
+                2.9318,
+                4.3532,
+                3.2626,
+                3.3429,
+                3.8417
+              ],
+              "median_ms": 3.2257
+            },
+            "weighted": {
+              "first_ms": 3.3082,
+              "warm_ms": [
+                3.3914,
+                3.5411,
+                3.7357,
+                3.5193,
+                3.8217,
+                3.7532,
+                3.7579,
+                4.2542,
+                4.636,
+                3.3777,
+                3.7077,
+                4.6291,
+                3.5541,
+                3.9113,
+                4.2141
+              ],
+              "median_ms": 3.7532
+            }
+          },
+          "peak_working_set_bytes": 71020544,
+          "working_set_bytes": 69017600,
+          "private_commit_bytes": 51527680
+        },
+        "pq_zstd_8": {
+          "file": "pq_zstd",
+          "import_ms": 154.705,
+          "pre_open_memory": {
+            "peak_working_set_bytes": 47964160,
+            "working_set_bytes": 36012032,
+            "private_commit_bytes": 25985024
+          },
+          "setup_ms": 30.5958,
+          "first_broad_including_setup_ms": 35.5885,
+          "cases": {
+            "broad": {
+              "first_ms": 4.9927,
+              "warm_ms": [
+                3.4151,
+                3.7809,
+                3.6995,
+                3.7772,
+                3.7343,
+                3.6747,
+                3.4811,
+                4.0353,
+                3.8704,
+                4.147,
+                3.7911,
+                3.897,
+                3.9827,
+                4.7528,
+                4.2233
+              ],
+              "median_ms": 3.7911
+            },
+            "selective": {
+              "first_ms": 3.7379,
+              "warm_ms": [
+                3.1819,
+                3.4846,
+                3.522,
+                4.066,
+                3.6418,
+                3.3836,
+                4.2948,
+                3.7215,
+                3.7575,
+                3.6241,
+                4.0113,
+                3.0501,
+                3.7794,
+                3.3801,
+                4.0512
+              ],
+              "median_ms": 3.6418
+            },
+            "weighted": {
+              "first_ms": 3.8309,
+              "warm_ms": [
+                3.7375,
+                4.4425,
+                3.635,
+                4.2207,
+                3.8151,
+                4.1447,
+                4.122,
+                4.2177,
+                3.6931,
+                4.8006,
+                4.2493,
+                4.0608,
+                3.9187,
+                4.2381,
+                4.3889
+              ],
+              "median_ms": 4.1447
+            }
+          },
+          "peak_working_set_bytes": 71434240,
+          "working_set_bytes": 67829760,
+          "private_commit_bytes": 50114560
+        },
+        "frq": {
+          "file": "frq",
+          "import_ms": 11.6952,
+          "pre_open_memory": {
+            "peak_working_set_bytes": 28614656,
+            "working_set_bytes": 27774976,
+            "private_commit_bytes": 19525632
+          },
+          "setup_ms": 1.4738,
+          "first_broad_including_setup_ms": 1.6355,
+          "cases": {
+            "broad": {
+              "first_ms": 0.1617,
+              "warm_ms": [
+                0.0861,
+                0.0863,
+                0.0872,
+                0.0874,
+                0.0933,
+                0.0913,
+                0.0929,
+                0.0901,
+                0.0968,
+                0.0877,
+                0.0964,
+                0.1325,
+                0.0869,
+                0.0887,
+                0.0882
+              ],
+              "median_ms": 0.0887
+            },
+            "selective": {
+              "first_ms": 0.1028,
+              "warm_ms": [
+                0.0913,
+                0.1216,
+                0.098,
+                0.0874,
+                0.0901,
+                0.0896,
+                0.0922,
+                0.0905,
+                0.0909,
+                0.0951,
+                0.0869,
+                0.0937,
+                0.0897,
+                0.0908,
+                0.088
+              ],
+              "median_ms": 0.0908
+            },
+            "weighted": {
+              "first_ms": 0.3024,
+              "warm_ms": [
+                0.2967,
+                0.2939,
+                0.299,
+                0.298,
+                0.2975,
+                0.3104,
+                0.2948,
+                0.3059,
+                0.3036,
+                0.3033,
+                0.2975,
+                0.3611,
+                0.3027,
+                0.296,
+                0.3029
+              ],
+              "median_ms": 0.299
+            }
+          },
+          "peak_working_set_bytes": 29732864,
+          "working_set_bytes": 29732864,
+          "private_commit_bytes": 19791872
+        },
+        "pq_resident_8": {
+          "file": "pq_zstd",
+          "import_ms": 143.7849,
+          "pre_open_memory": {
+            "peak_working_set_bytes": 47214592,
+            "working_set_bytes": 35844096,
+            "private_commit_bytes": 25235456
+          },
+          "setup_ms": 39.6494,
+          "first_broad_including_setup_ms": 41.1496,
+          "cases": {
+            "broad": {
+              "first_ms": 1.5002,
+              "warm_ms": [
+                1.1295,
+                1.1721,
+                1.2903,
+                1.3557,
+                1.3221,
+                1.2318,
+                1.1223,
+                1.1443,
+                1.1804,
+                1.3434,
+                1.2502,
+                1.2264,
+                1.1176,
+                1.1818,
+                1.2363
+              ],
+              "median_ms": 1.2264
+            },
+            "selective": {
+              "first_ms": 1.5648,
+              "warm_ms": [
+                0.9422,
+                1.1146,
+                1.2267,
+                0.9022,
+                1.1133,
+                1.131,
+                1.0049,
+                1.0367,
+                1.1004,
+                0.932,
+                1.1214,
+                1.0316,
+                1.0308,
+                1.079,
+                1.1873
+              ],
+              "median_ms": 1.079
+            },
+            "weighted": {
+              "first_ms": 1.6567,
+              "warm_ms": [
+                1.2697,
+                1.293,
+                1.2493,
+                1.2695,
+                1.4636,
+                1.1874,
+                1.279,
+                1.0983,
+                1.2508,
+                1.6889,
+                1.6074,
+                1.3526,
+                1.3781,
+                1.3403,
+                1.4335
+              ],
+              "median_ms": 1.293
+            }
+          },
+          "peak_working_set_bytes": 73338880,
+          "working_set_bytes": 73338880,
+          "private_commit_bytes": 57053184
+        },
+        "seek64": {
+          "file": "seek64",
+          "import_ms": 1.4419,
+          "pre_open_memory": {
+            "peak_working_set_bytes": 26365952,
+            "working_set_bytes": 26365952,
+            "private_commit_bytes": 17461248
+          },
+          "setup_ms": 1.948,
+          "first_broad_including_setup_ms": 14.4552,
+          "cases": {
+            "broad": {
+              "first_ms": 12.5072,
+              "warm_ms": [
+                10.8488,
+                10.4891,
+                7.8092,
+                7.8125,
+                7.7778,
+                8.1111,
+                7.6794,
+                7.7943,
+                7.5928,
+                7.5925,
+                7.4309,
+                7.3754,
+                7.3746,
+                7.7917,
+                7.5987
+              ],
+              "median_ms": 7.7778
+            },
+            "selective": {
+              "first_ms": 10.3689,
+              "warm_ms": [
+                10.4907,
+                8.6658,
+                8.9575,
+                8.4726,
+                7.7728,
+                7.8203,
+                7.3655,
+                7.7986,
+                7.5234,
+                7.895,
+                7.4968,
+                7.4176,
+                7.4241,
+                7.6901,
+                7.6592
+              ],
+              "median_ms": 7.7728
+            },
+            "weighted": {
+              "first_ms": 9.6422,
+              "warm_ms": [
+                10.0597,
+                8.9236,
+                8.381,
+                10.1124,
+                8.3503,
+                8.1249,
+                7.9857,
+                7.986,
+                7.886,
+                7.7729,
+                7.742,
+                7.407,
+                7.3764,
+                7.4804,
+                7.7765
+              ],
+              "median_ms": 7.9857
+            }
+          },
+          "peak_working_set_bytes": 36077568,
+          "working_set_bytes": 29138944,
+          "private_commit_bytes": 20045824
+        },
+        "zstd_once": {
+          "file": "zstd",
+          "import_ms": 1.5206,
+          "pre_open_memory": {
+            "peak_working_set_bytes": 26189824,
+            "working_set_bytes": 26189824,
+            "private_commit_bytes": 17203200
+          },
+          "setup_ms": 7.8197,
+          "first_broad_including_setup_ms": 8.4287,
+          "cases": {
+            "broad": {
+              "first_ms": 0.609,
+              "warm_ms": [
+                0.4616,
+                0.4787,
+                0.5101,
+                0.5299,
+                0.468,
+                0.4537,
+                0.4743,
+                0.4532,
+                0.874,
+                0.4729,
+                0.4589,
+                0.5702,
+                0.4635,
+                0.5065,
+                0.4992
+              ],
+              "median_ms": 0.4743
+            },
+            "selective": {
+              "first_ms": 0.5291,
+              "warm_ms": [
+                0.4356,
+                0.4798,
+                0.4327,
+                0.4378,
+                0.4337,
+                0.4387,
+                0.4464,
+                0.4393,
+                0.8488,
+                0.5364,
+                0.4419,
+                0.4614,
+                0.48,
+                0.4621,
+                0.4878
+              ],
+              "median_ms": 0.4464
+            },
+            "weighted": {
+              "first_ms": 0.543,
+              "warm_ms": [
+                0.5397,
+                0.5463,
+                0.6538,
+                0.5622,
+                0.5454,
+                0.537,
+                0.5434,
+                1.2269,
+                0.6843,
+                0.5438,
+                0.5795,
+                0.6558,
+                0.5325,
+                0.5455,
+                0.5491
+              ],
+              "median_ms": 0.5463
+            }
+          },
+          "peak_working_set_bytes": 35749888,
+          "working_set_bytes": 33378304,
+          "private_commit_bytes": 24215552
+        },
+        "compact": {
+          "file": "compact",
+          "import_ms": 0.0026,
+          "pre_open_memory": {
+            "peak_working_set_bytes": 26185728,
+            "working_set_bytes": 26185728,
+            "private_commit_bytes": 17195008
+          },
+          "setup_ms": 1.972,
+          "first_broad_including_setup_ms": 2.7475,
+          "cases": {
+            "broad": {
+              "first_ms": 0.7755,
+              "warm_ms": [
+                0.8157,
+                0.7353,
+                0.6956,
+                0.6233,
+                0.7364,
+                0.6504,
+                0.7593,
+                0.6345,
+                0.646,
+                0.864,
+                0.694,
+                0.6313,
+                0.5948,
+                0.7205,
+                0.817
+              ],
+              "median_ms": 0.6956
+            },
+            "selective": {
+              "first_ms": 0.3064,
+              "warm_ms": [
+                0.3001,
+                0.2858,
+                0.2828,
+                0.2819,
+                0.2881,
+                0.2835,
+                0.2847,
+                0.2844,
+                0.2881,
+                0.2903,
+                0.2909,
+                0.282,
+                0.2807,
+                0.2901,
+                0.4848
+              ],
+              "median_ms": 0.2858
+            },
+            "weighted": {
+              "first_ms": 0.9187,
+              "warm_ms": [
+                0.7993,
+                0.7222,
+                0.7889,
+                0.73,
+                0.7869,
+                0.8408,
+                0.7208,
+                0.9137,
+                0.6746,
+                0.8086,
+                0.7044,
+                0.8564,
+                0.7384,
+                0.6754,
+                0.7495
+              ],
+              "median_ms": 0.7495
+            }
+          },
+          "peak_working_set_bytes": 29745152,
+          "working_set_bytes": 29745152,
+          "private_commit_bytes": 20713472
+        }
+      },
+      "params": {
+        "broad": [
+          [
+            180,
+            10
+          ],
+          [
+            187,
+            11
+          ],
+          [
+            194,
+            12
+          ],
+          [
+            201,
+            13
+          ],
+          [
+            208,
+            14
+          ],
+          [
+            215,
+            10
+          ],
+          [
+            222,
+            11
+          ],
+          [
+            182,
+            12
+          ],
+          [
+            189,
+            13
+          ],
+          [
+            196,
+            14
+          ],
+          [
+            203,
+            10
+          ],
+          [
+            210,
+            11
+          ],
+          [
+            217,
+            12
+          ],
+          [
+            224,
+            13
+          ],
+          [
+            184,
+            14
+          ],
+          [
+            191,
+            10
+          ]
+        ],
+        "selective": [
+          [
+            180,
+            10
+          ],
+          [
+            187,
+            11
+          ],
+          [
+            194,
+            12
+          ],
+          [
+            201,
+            13
+          ],
+          [
+            208,
+            14
+          ],
+          [
+            215,
+            10
+          ],
+          [
+            222,
+            11
+          ],
+          [
+            182,
+            12
+          ],
+          [
+            189,
+            13
+          ],
+          [
+            196,
+            14
+          ],
+          [
+            203,
+            10
+          ],
+          [
+            210,
+            11
+          ],
+          [
+            217,
+            12
+          ],
+          [
+            224,
+            13
+          ],
+          [
+            184,
+            14
+          ],
+          [
+            191,
+            10
+          ]
+        ],
+        "weighted": [
+          [
+            180,
+            10
+          ],
+          [
+            187,
+            11
+          ],
+          [
+            194,
+            12
+          ],
+          [
+            201,
+            13
+          ],
+          [
+            208,
+            14
+          ],
+          [
+            215,
+            10
+          ],
+          [
+            222,
+            11
+          ],
+          [
+            182,
+            12
+          ],
+          [
+            189,
+            13
+          ],
+          [
+            196,
+            14
+          ],
+          [
+            203,
+            10
+          ],
+          [
+            210,
+            11
+          ],
+          [
+            217,
+            12
+          ],
+          [
+            224,
+            13
+          ],
+          [
+            184,
+            14
+          ],
+          [
+            191,
+            10
+          ]
+        ]
+      },
+      "answers": {
+        "broad": [
+          [
+            160215,
+            471047818,
+            1882,
+            3857,
+            0
+          ],
+          [
+            143098,
+            419233286,
+            1882,
+            3857,
+            0
+          ],
+          [
+            127102,
+            370945901,
+            1882,
+            3857,
+            0
+          ],
+          [
+            112051,
+            325647893,
+            1882,
+            3857,
+            0
+          ],
+          [
+            97739,
+            282625216,
+            1882,
+            3857,
+            0
+          ],
+          [
+            133745,
+            391874343,
+            1882,
+            3857,
+            0
+          ],
+          [
+            119707,
+            349608945,
+            1882,
+            3857,
+            0
+          ],
+          [
+            134971,
+            394424379,
+            1882,
+            3857,
+            0
+          ],
+          [
+            119066,
+            346480920,
+            1882,
+            3857,
+            0
+          ],
+          [
+            104229,
+            301855909,
+            1882,
+            3857,
+            0
+          ],
+          [
+            142367,
+            417558824,
+            1882,
+            3857,
+            0
+          ],
+          [
+            127045,
+            371350216,
+            1882,
+            3857,
+            0
+          ],
+          [
+            112808,
+            328512522,
+            1882,
+            3857,
+            0
+          ],
+          [
+            99739,
+            289311150,
+            1882,
+            3857,
+            0
+          ],
+          [
+            110508,
+            320458294,
+            1882,
+            3857,
+            0
+          ],
+          [
+            151486,
+            444846135,
+            1882,
+            3857,
+            0
+          ]
+        ],
+        "selective": [
+          [
+            1122,
+            3420747,
+            2139,
+            3470,
+            0
+          ],
+          [
+            664,
+            1985633,
+            2141,
+            3448,
+            0
+          ],
+          [
+            620,
+            1842089,
+            2082,
+            3481,
+            0
+          ],
+          [
+            628,
+            1882427,
+            1997,
+            3449,
+            0
+          ],
+          [
+            555,
+            1641533,
+            2111,
+            3418,
+            0
+          ],
+          [
+            627,
+            1861700,
+            2083,
+            3670,
+            0
+          ],
+          [
+            619,
+            1831990,
+            2056,
+            3445,
+            0
+          ],
+          [
+            591,
+            1760515,
+            2040,
+            3450,
+            0
+          ],
+          [
+            570,
+            1684620,
+            2022,
+            3491,
+            0
+          ],
+          [
+            555,
+            1655020,
+            2027,
+            3458,
+            0
+          ],
+          [
+            811,
+            2420076,
+            2075,
+            3445,
+            0
+          ],
+          [
+            643,
+            1915444,
+            2124,
+            3461,
+            0
+          ],
+          [
+            510,
+            1496364,
+            2029,
+            3491,
+            0
+          ],
+          [
+            506,
+            1484707,
+            2088,
+            3450,
+            0
+          ],
+          [
+            565,
+            1677411,
+            2024,
+            3442,
+            0
+          ],
+          [
+            742,
+            2216727,
+            1989,
+            3483,
+            0
+          ]
+        ],
+        "weighted": [
+          [
+            160215,
+            471047818,
+            1882,
+            3857,
+            8433571259
+          ],
+          [
+            143098,
+            419233286,
+            1882,
+            3857,
+            7792580577
+          ],
+          [
+            127102,
+            370945901,
+            1882,
+            3857,
+            7159322035
+          ],
+          [
+            112051,
+            325647893,
+            1882,
+            3857,
+            6519829559
+          ],
+          [
+            97739,
+            282625216,
+            1882,
+            3857,
+            5870247759
+          ],
+          [
+            133745,
+            391874343,
+            1882,
+            3857,
+            7023105607
+          ],
+          [
+            119707,
+            349608945,
+            1882,
+            3857,
+            6491486543
+          ],
+          [
+            134971,
+            394424379,
+            1882,
+            3857,
+            7594069178
+          ],
+          [
+            119066,
+            346480920,
+            1882,
+            3857,
+            6930484556
+          ],
+          [
+            104229,
+            301855909,
+            1882,
+            3857,
+            6271443901
+          ],
+          [
+            142367,
+            417558824,
+            1882,
+            3857,
+            7496725960
+          ],
+          [
+            127045,
+            371350216,
+            1882,
+            3857,
+            6905873421
+          ],
+          [
+            112808,
+            328512522,
+            1882,
+            3857,
+            6326292082
+          ],
+          [
+            99739,
+            289311150,
+            1882,
+            3857,
+            5772580142
+          ],
+          [
+            110508,
+            320458294,
+            1882,
+            3857,
+            6644819689
+          ],
+          [
+            151486,
+            444846135,
+            1882,
+            3857,
+            7983566053
+          ]
+        ]
+      },
+      "verified_all_rows_and_answers": true
+    }
+  }
+}

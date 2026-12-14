@@ -8,16 +8,23 @@ import os
 from pathlib import Path
 import struct
 import sys
+import weakref
 import zlib
 from array import array
 from collections import OrderedDict
 from compression import zstd
 from contextlib import contextmanager
+from functools import lru_cache
 
 try:
     import _foldrows as native
 except ImportError:
     native = None
+
+try:
+    import _foldpages as pages_codec
+except ImportError:
+    pages_codec = None
 
 MIB = 1 << 20
 PAGE = 4096
@@ -95,23 +102,52 @@ def _inflate(payload, length, dictionary=None):
 
 
 def _choose(group):
-    """Compare small samples before adding an optional shared dictionary."""
+    """Select a page encoder from a small, disjoint evaluation sample."""
     pages = len(group) // PAGE
+    plain = zstd.ZstdCompressor(level=3)
     if not pages:
-        return False, None
-    samples = [group[j*PAGE:(j+1)*PAGE] for j in range(0, pages, max(1, pages//12))][:12]
-    plain = sum(len(zstd.compress(x, level=3)) for x in samples)
+        return False, None, plain
+    count = min(12, pages)
+    base = (pages // 2 - DICTIONARY // PAGE // 2) * PAGE
+    try_dict = len(group) >= 4 * DICTIONARY
+    offsets = ((2*i+1) * pages // (2*count) * PAGE for i in range(count))
+    samples = [group[j:j+PAGE] for j in offsets
+               if not try_dict or not base <= j < base + DICTIONARY]
+
+    def cost(encoder, extra=0):
+        return sum(min(PAGE, extra + len(encoder.compress(x, encoder.FLUSH_FRAME)))
+                   for x in samples)
+
+    best = cost(plain)
     if native:
         sizes = [len(native.encode(x) or x) for x in samples]
-        if sum(sizes) < plain * .99:
-            return True, None
-    if len(group) < 4 * DICTIONARY or plain > len(samples) * PAGE:
-        return False, None
-    base = (pages // 2 - 8) * PAGE
-    ref = zstd.ZstdDict(group[base:base+DICTIONARY], is_raw=True)
-    shared = sum(len(zstd.compress(x, level=7, zstd_dict=ref.as_digested_dict)) for x in samples)
-    overhead = len(zstd.compress(ref.dict_content, level=6)) * len(samples) / pages
-    return False, ref if shared + overhead < .93 * plain else None
+        if sum(sizes) < best * .99:
+            return True, None, plain
+    incompressible = best == len(samples) * PAGE
+    if incompressible and not try_dict:
+        return False, None, plain
+    # Longer minimum matches can help with repeated runs in delimited text.
+    # Keep the cheaper default unless the sample shows a material saving.
+    if not incompressible:
+        param = zstd.CompressionParameter
+        longer = zstd.ZstdCompressor(options={param.compression_level: 7, param.min_match: 6})
+        size = cost(longer)
+        if size < best * .97:
+            best, plain = size, longer
+    if not try_dict:
+        return False, None, plain
+    content = group[base:base+DICTIONARY]
+    # Don't interpret arbitrary source bytes as a formatted Zstd dictionary.
+    # Even incompressible pages may repeat out of alignment with the page grid.
+    if content.startswith(b"\x37\xa4\x30\xec") or (
+            incompressible and not any(x[:32] in content for x in samples)):
+        return False, None, plain
+    ref = zstd.ZstdDict(content, is_raw=True)
+    shared = zstd.ZstdCompressor(level=7, zstd_dict=ref.as_digested_dict)
+    overhead = (len(zstd.compress(ref.dict_content, level=6)) + DICT_HEADER.size) * len(samples) / pages
+    if cost(shared, REF.size) + overhead < .93 * best:
+        return False, ref, shared
+    return False, None, plain
 
 
 def build(source, target):
@@ -127,7 +163,7 @@ def build(source, target):
         while group := src.read(GROUP):
             digest.update(group)
             consumed += len(group)
-            rows, dictionary = _choose(group)
+            rows, dictionary, encoder = _choose(group)
             refpos = None
             for start in range(0, len(group), PAGE):
                 page = group[start:start+PAGE]
@@ -144,10 +180,10 @@ def build(source, target):
                             compressed = zstd.compress(raw_dict, level=6)
                             out.write(DICT_HEADER.pack(len(compressed), zlib.crc32(raw_dict)))
                             out.write(compressed)
-                        payload = REF.pack(refpos) + zstd.compress(page, level=7, zstd_dict=dictionary.as_digested_dict)
+                        payload = REF.pack(refpos) + encoder.compress(page, encoder.FLUSH_FRAME)
                         kind = SHARED
                     else:
-                        payload = zstd.compress(page, level=3)
+                        payload = encoder.compress(page, encoder.FLUSH_FRAME)
                         kind = ZSTD
                     if len(payload) >= len(page):
                         payload, kind = page, RAW
@@ -171,19 +207,21 @@ def build(source, target):
 
 
 class Image(io.RawIOBase):
-    """Read-only snapshot. A small probation list admits pages on second access."""
+    """Read-only snapshot. Cache random reads without admitting large scans."""
     block_size = PAGE
 
     def __init__(self, path, cache_bytes=16*MIB, *, low_memory=False):
         super().__init__()
         self._fp = self._mapping = self._index = None
+        self._refs = OrderedDict()
+        self._cached = self._ctx = None
         if not isinstance(cache_bytes, int) or cache_bytes < 0:
             raise ValueError("Bad cache budget")
         self._budget = cache_bytes
         self._low = low_memory
-        self._capacity = cache_bytes // PAGE
         self._pos = 0
-        self._hot, self._probation, self._refs = OrderedDict(), OrderedDict(), OrderedDict()
+        self._codec = pages_codec
+        self._rows = native.decode if native else _unrows
         self._hits = self._misses = self._dict_reads = 0
         try:
             self._fp = Path(path).open("rb", buffering=0)
@@ -193,6 +231,7 @@ class Image(io.RawIOBase):
             _check(len(header) == HEADER.size)
             magic, self.size, self.unique, self.digest = HEADER.unpack(header)
             self.pages = (self.size + PAGE-1) // PAGE
+            self._full_pages, self._tail = divmod(self.size, PAGE)
             self._start = INDEX_START + self.pages * 8
             _check(magic == MAGIC and self._start <= self._stored and 0 <= self.unique <= self.pages)
             buf = self._mapping = mmap.mmap(self._fp.fileno(), self._start if low_memory else 0,
@@ -205,9 +244,31 @@ class Image(io.RawIOBase):
             else:
                 self._index = array("Q", buf[INDEX_START:self._start])
                 self._index.byteswap()
+            if self._codec:
+                self._ctx = self._codec.context()
+            self._set_cache(cache_bytes)
         except BaseException:
             self.close()
             raise
+
+    def _set_cache(self, size):
+        if self._cached is not None:
+            self._clear_cache()
+        # Avoid a bound-method reference cycle keeping a file open. Keying
+        # on the physical pointer lets duplicate logical pages share an entry.
+        owner = weakref.ref(self)
+
+        @lru_cache(maxsize=min(size // PAGE, self.pages))
+        def cached(pointer):
+            return owner()._decode(pointer, PAGE)
+
+        self._cached = cached
+
+    def _clear_cache(self):
+        info = self._cached.cache_info()
+        self._hits += info.hits
+        self._misses += info.misses
+        self._cached.cache_clear()
 
     def _dict(self, offset):
         d = self._refs.get(offset)
@@ -226,21 +287,27 @@ class Image(io.RawIOBase):
         _check(0 < n <= DICTIONARY + 1024 and a+n <= len(buf))
         decoded = _inflate(buf[a:a+n], DICTIONARY)
         _check(zlib.crc32(decoded) == crc)
-        d = zstd.ZstdDict(decoded, is_raw=True)
+        d = (self._codec.dictionary(decoded) if self._codec else
+             zstd.ZstdDict(decoded, is_raw=True))
         self._dict_reads += 1
         # One dictionary is transient if the user-configured budget cannot hold it.
         if self._budget >= DICTIONARY:
+            limit = max(1, self._budget // (4 * DICTIONARY))
+            if not self._refs:
+                # Reserve dictionary space only on first use, once per image.
+                self._set_cache(self._budget - limit * DICTIONARY)
             self._refs[offset] = d
-            if len(self._refs) > max(1, self._budget // (4 * DICTIONARY)):
+            if len(self._refs) > limit:
                 self._refs.popitem(last=False)
-            self._capacity = (self._budget - DICTIONARY * len(self._refs)) // PAGE
-            while len(self._hot) > self._capacity:
-                self._hot.popitem(last=False)
         return d
 
     def _decode(self, pointer, length):
         buf = self._mapping
         _check(self._start <= pointer <= self._stored-RECORD.size)
+        if self._codec and not self._low and length == PAGE:
+            raw = self._codec.mapped(self._ctx, buf, pointer, self._start, zlib.crc32, self._rows)
+            if raw is not None:
+                return raw
         if self._low:
             self._fp.seek(pointer)
             buf = self._fp.read(RECORD.size + PAGE)
@@ -252,39 +319,28 @@ class Image(io.RawIOBase):
         if kind == RAW:
             raw = buf[pos:pos+n]
         elif kind == ZSTD:
-            raw = _inflate(buf[pos:pos+n], length)
+            frame = buf[pos:pos+n]
+            raw = (self._codec.inflate(self._ctx, frame, length) if self._codec else
+                   _inflate(frame, length))
         elif kind == ROWS:
-            decoder = native.decode if native else _unrows
-            raw = decoder(buf[pos:pos+n])
+            raw = self._rows(buf[pos:pos+n])
         elif kind == SHARED:
             _check(n > REF.size)
             ref = self._dict(REF.unpack_from(buf, pos)[0])
-            raw = _inflate(buf[pos+REF.size:pos+n], length, ref.as_digested_dict)
+            frame = buf[pos+REF.size:pos+n]
+            raw = (self._codec.inflate(self._ctx, frame, length, ref) if self._codec else
+                   _inflate(frame, length, ref.as_digested_dict))
         else:
             raise ValueError("Unknown page type")
         _check(len(raw) == length and zlib.crc32(raw) == crc)
         return raw
 
-    def _page(self, page):
+    def _page(self, page, admit=True):
         pointer = self._index[page]
-        cached = self._hot.get(pointer)
-        if cached is not None:
-            self._hot.move_to_end(pointer)
-            self._hits += 1
-            return cached
+        if admit and page < self._full_pages:
+            return self._cached(pointer)
         self._misses += 1
-        raw = self._decode(pointer, min(PAGE, self.size-page*PAGE))
-        if self._capacity:
-            if pointer in self._probation:
-                del self._probation[pointer]
-                if len(self._hot) >= self._capacity:
-                    self._hot.popitem(last=False)
-                self._hot[pointer] = raw
-            else:
-                if len(self._probation) >= self._capacity * 2:
-                    self._probation.popitem(last=False)
-                self._probation[pointer] = True
-        return raw
+        return self._decode(pointer, PAGE if page < self._full_pages else self._tail)
 
     def read_at(self, offset, length):
         if self.closed or offset < 0 or length < 0 or offset + length > self.size:
@@ -292,23 +348,26 @@ class Image(io.RawIOBase):
         if not length:
             return b""
         if length == PAGE and not offset & (PAGE-1):
-            return self._page(offset >> 12)
+            return self._cached(self._index[offset >> 12])
         first, skip = divmod(offset, PAGE)
         if skip + length <= PAGE:
             return self._page(first)[skip:skip+length]
         last = (offset + length - 1) // PAGE
-        pieces = [self._page(first)[skip:]]
-        pieces.extend(self._page(i) for i in range(first+1, last))
-        pieces.append(self._page(last)[:offset+length-last*PAGE])
+        # A sequential transfer should not evict the pages used for random I/O.
+        admit = length < 16 * PAGE
+        pieces = [self._page(first, admit)[skip:]]
+        pieces.extend(self._page(i, admit) for i in range(first+1, last))
+        pieces.append(self._page(last, admit)[:offset+length-last*PAGE])
         return b"".join(pieces)
 
     def stats(self):
-        return dict(hot_hits=self._hits, warm_hits=0, disk_reads=self._misses,
-                    hot_bytes=len(self._hot)*PAGE, warm_bytes=len(self._refs)*DICTIONARY,
+        info = self._cached.cache_info()
+        return dict(hot_hits=self._hits + info.hits, warm_hits=0, disk_reads=self._misses + info.misses,
+                    hot_bytes=info.currsize*PAGE, warm_bytes=len(self._refs)*DICTIONARY,
                     cache_bytes=self._budget, block_size=PAGE, size=self.size,
                     unique_stored_blocks=self.unique, pages=self.pages,
                     dictionaries_loaded=self._dict_reads, native_rows=bool(native),
-                    low_memory=self._low)
+                    native_pages=bool(self._codec), low_memory=self._low)
 
     def _stream(self, out=None):
         if self.closed:
@@ -373,9 +432,10 @@ class Image(io.RawIOBase):
             self._mapping.close()
         if self._fp is not None:
             self._fp.close()
-        self._hot.clear()
+        if self._cached is not None:
+            self._clear_cache()
         self._refs.clear()
-        self._probation.clear()
+        self._ctx = None
         super().close()
 
 

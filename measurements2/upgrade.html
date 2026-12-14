@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FoldRAM | 改良前後の比較</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:4vh 5vw;max-width:1100px;background:#f4f6fa;
+font:15px/1.65 system-ui,"Yu Gothic UI",sans-serif;color:#152b43}
+header{color:#04695d;font-weight:750;letter-spacing:.15em}h1{margin:4px 0 18px;font-size:clamp(22px,4vw,34px)}
+section{background:white;border:1px solid #d9e1eb;border-radius:16px;padding:clamp(14px,3vw,30px)}
+form{display:flex;flex-wrap:wrap;gap:15px}label{flex:1 1 250px;font-weight:bold}
+select{color:inherit;width:100%;padding:10px 5px;border-radius:7px;background:#f7f9fc;border:1px solid #97a9bc;font:inherit}
+p,footer{font-size:14px;color:#465e72}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{border-bottom:1px solid #e4ebf2;padding:7px 0;text-align:left}tbody th{font-weight:500;width:40%}
+td:last-child,th:last-child{text-align:right;white-space:nowrap;padding-left:10px}td:nth-child(2){width:45%}
+i{display:block;background:#6986ae;height:13px;border-radius:0 4px 4px 0}
+.fold th{color:#006857;font-weight:bold}.fold i{background:#008373}tr:hover{background:#f3f8fb}
+footer{margin-top:15px}@media(max-width:640px){table{font-size:12px}td:nth-child(2){width:21%}tbody th{width:54%}}
+</style>
+<header>FOLDRAM　/　LOCAL BENCHMARK</header><h1>FoldRAM 改良前後の実測比較</h1>
+<section><form><label>データ<select id="source"></select></label><label>比較する指標<select id="choice"></select></label></form>
+<p id="notes"></p>
+<table><thead><tr><th>比較対象</th><th>短いほど良好</th><th id="unit"></th></tr></thead><tbody id="rows"></tbody></table>
+</section><footer>2026年12月14日　Windows 11 · Core i7-14700F · 128 GiB　<br>OSのキャッシュを保持し、ライブラリの読み込みは計時から除外しました。
+ピーク常駐メモリにはPythonやライブラリ、常駐したマップ領域も含まれます。1 MiB = 1,048,576 B。</footer>
+<script>
+const data={"FRX　Covertype CSV（71.69 MiB）": ["4 KiBずつ12,000回の合計時間。集中時は95%を先頭8 MiBから選びます。キャッシュは16 MiBで、Seekable Zstdは公式Cに出力LRUを追加。部分読み出しは5周の中央値、作成と全走査は各1回。実行順を変えた3試行の中央値を表示します。", {"全体からランダムに読み出し": ["ms", {"FoldRAM 改良版": 44.8588, "旧版 FRX": 104.6604, "Seekable Zstd · 4 KiB": 43.4617, "旧ファイルを改良版で読む": 77.2855}], "集中して読み出し": ["ms", {"FoldRAM 改良版": 13.1089, "旧版 FRX": 15.8538, "Seekable Zstd · 4 KiB": 8.556, "旧ファイルを改良版で読む": 14.1782}], "保存容量": ["MiB", {"FoldRAM 改良版": 10.728962898254395, "旧版 FRX": 11.816320419311523, "Seekable Zstd · 4 KiB": 11.640031814575195}], "作成時間": ["ms", {"FoldRAM 改良版": 652.7952, "旧版 FRX": 1239.7646, "Seekable Zstd · 4 KiB": 333.327}], "全走査とSHA-256": ["ms", {"FoldRAM 改良版": 140.8423, "旧版 FRX": 244.3647, "Seekable Zstd · 4 KiB": 118.2265, "旧ファイルを改良版で読む": 195.3843}], "ランダム読み出し時のピーク常駐メモリ": ["MiB", {"FoldRAM 改良版": 57.7109375, "旧版 FRX": 62.67578125, "Seekable Zstd · 4 KiB": 59.4140625, "旧ファイルを改良版で読む": 54.0078125}]}], "FRX　8世代のバックアップ（1,024.00 MiB）": ["4 KiBずつ12,000回の合計時間。集中時は95%を先頭8 MiBから選びます。キャッシュは16 MiBで、Seekable Zstdは公式Cに出力LRUを追加。部分読み出しは5周の中央値、作成と全走査は各1回。実行順を変えた3試行の中央値を表示します。", {"全体からランダムに読み出し": ["ms", {"FoldRAM 改良版": 36.9471, "旧版 FRX": 40.6795, "Seekable Zstd · 4 KiB": 47.3908}], "集中して読み出し": ["ms", {"FoldRAM 改良版": 13.0928, "旧版 FRX": 13.262, "Seekable Zstd · 4 KiB": 8.7505}], "保存容量": ["MiB", {"FoldRAM 改良版": 141.61629486083984, "旧版 FRX": 141.61629486083984, "Seekable Zstd · 4 KiB": 447.7695379257202}], "作成時間": ["ms", {"FoldRAM 改良版": 2504.9407, "旧版 FRX": 2522.2744, "Seekable Zstd · 4 KiB": 4753.9858}], "全走査とSHA-256": ["ms", {"FoldRAM 改良版": 1438.7121, "旧版 FRX": 1509.2464, "Seekable Zstd · 4 KiB": 1114.3496}], "ランダム読み出し時のピーク常駐メモリ": ["MiB", {"FoldRAM 改良版": 170.97265625, "旧版 FRX": 173.1171875, "Seekable Zstd · 4 KiB": 317.6328125}]}], "FRX　疑似乱数（64.00 MiB）": ["4 KiBずつ12,000回の合計時間。集中時は95%を先頭8 MiBから選びます。キャッシュは16 MiBで、Seekable Zstdは公式Cに出力LRUを追加。部分読み出しは5周の中央値、作成と全走査は各1回。実行順を変えた3試行の中央値を表示します。", {"全体からランダムに読み出し": ["ms", {"FoldRAM 改良版": 24.9369, "旧版 FRX": 30.8799, "Seekable Zstd · 4 KiB": 17.6906}], "集中して読み出し": ["ms", {"FoldRAM 改良版": 11.2254, "旧版 FRX": 13.2411, "Seekable Zstd · 4 KiB": 8.0859}], "保存容量": ["MiB", {"FoldRAM 改良版": 64.21883392333984, "旧版 FRX": 64.21883392333984, "Seekable Zstd · 4 KiB": 64.26564121246338}], "作成時間": ["ms", {"FoldRAM 改良版": 242.903, "旧版 FRX": 301.69, "Seekable Zstd · 4 KiB": 237.8439}], "全走査とSHA-256": ["ms", {"FoldRAM 改良版": 101.7919, "旧版 FRX": 109.8168, "Seekable Zstd · 4 KiB": 68.3502}], "ランダム読み出し時のピーク常駐メモリ": ["MiB", {"FoldRAM 改良版": 110.9296875, "旧版 FRX": 113.24609375, "Seekable Zstd · 4 KiB": 111.7890625}]}], "FRQ　Covertype（581,012行）": ["同じ整数3列を、全く同じFRQファイルに変換。CSVはヘッダー付きのテキストから読み込みます。行入力はRAM上のint32を1行ずつ変換し、直接入力はそのバイト列をまとめて処理します。各方式の作成・同期までを別プロセスで3回測った中央値です。", {"CSVから作成": ["ms", {"旧版": 1124.2637, "FoldRAM 改良版": 120.3283}], "整数データから作成": ["ms", {"旧版 · 行入力": 493.4813, "FoldRAM 改良版 · 行入力": 39.0742, "FoldRAM 改良版 · int32直接入力": 6.5302}]}], "FRQ　模擬売上（1,048,576行）": ["同じ整数3列を、全く同じFRQファイルに変換。CSVはヘッダー付きのテキストから読み込みます。行入力はRAM上のint32を1行ずつ変換し、直接入力はそのバイト列をまとめて処理します。各方式の作成・同期までを別プロセスで3回測った中央値です。", {"CSVから作成": ["ms", {"旧版": 2354.4834, "FoldRAM 改良版": 222.0631}], "整数データから作成": ["ms", {"旧版 · 行入力": 786.8527, "FoldRAM 改良版 · 行入力": 73.1656, "FoldRAM 改良版 · int32直接入力": 14.8144}]}], "初回と反復集計　Covertype（581,012行）": ["RAM上の整数3列で、条件を満たす行数・標高の合計・最小・最大を計算。初回は作成、開き直し、最初の集計の合計です。非圧縮だけは元のファイルを開きます。ParquetはDuckDBを8スレッドで実行。反復は15回の中央値。3試行の中央値を表示します。", {"作成から初回集計まで": ["ms", {"FoldRAM 改良版 · 行入力": 34.307700000000004, "Parquet＋Zstd": 116.5969, "Parquet＋Snappy": 64.7908, "Zstd · 展開して常駐": 37.8605, "非圧縮 · int32行": 3.9988}], "反復集計": ["ms", {"FoldRAM 改良版 · 行入力": 0.0902, "Parquet＋Zstd": 3.9519, "Parquet＋Snappy": 3.7967, "Zstd · 展開して常駐": 0.4766, "非圧縮 · int32行": 0.4678}]}]};
+const byId=id=>document.getElementById(id), source=byId('source'), choice=byId('choice');
+function fill(select,obj){select.replaceChildren(...Object.keys(obj).map(k=>new Option(k,k)))}
+function render(){
+ const [unit,values]=data[source.value][1][choice.value], max=Math.max(...Object.values(values));
+ byId('unit').textContent='実測値（'+unit+'）';
+ const rows=byId('rows'); rows.replaceChildren();
+ for(const [name,value] of Object.entries(values).sort((a,b)=>a[1]-b[1])){
+  const row=rows.insertRow(), title=document.createElement('th');
+  title.scope='row';title.textContent=name;row.append(title);
+  if(name.startsWith('FoldRAM'))row.className='fold';
+  const bar=document.createElement('i');bar.style.width=(value/max*100)+'%';row.insertCell().append(bar);
+  row.insertCell().textContent=value.toLocaleString('ja-JP',{maximumFractionDigits:value<1?4:value<10?3:2});
+ }
+}
+function change(){
+ const [note,options]=data[source.value], old=choice.value;
+ byId('notes').textContent=note;fill(choice,options);if(old in options)choice.value=old;render();
+}
+fill(source,data);source.onchange=change;choice.onchange=render;change();
+</script></html>

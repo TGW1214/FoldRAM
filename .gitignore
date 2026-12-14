@@ -3,6 +3,9 @@ __pycache__/
 *.pdb
 *.obj
 *.lib
+foldmatrix_cpu.dll
+*.fmx
+!digits.fmx
 *.zip
 .venv/
 trial/
@@ -11,10 +14,14 @@ foldram-bench-*/
 foldram-writes-*/
 test-fast-*/
 *.frx
+*.frq
 *.fram
 *.fold
 *.fram-journal
 *.fram-shm
 *.fram-wal
 !example.frx
+!example.frq
+!sales.frq
+!terrain.frq
 !example.fram

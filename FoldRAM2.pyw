@@ -14,7 +14,8 @@ from tkinter import filedialog, messagebox, ttk
 
 MIB = 1 << 20
 LENGTH = 256
-ARCHIVES = [("FoldRAM", ("*.frx", "*.fram")), ("読み出し用", "*.frx"), ("編集対応", "*.fram")]
+ARCHIVES = [("FoldRAM", ("*.frx", "*.fram", "*.frq")), ("読み出し用", "*.frx"),
+            ("編集対応", "*.fram"), ("圧縮集計", "*.frq")]
 FORMATS = {"FRX   高速読み出し": 0, "FRAM   編集用  4 KiB": 4,
            "FRAM   編集用  16 KiB": 16, "FRAM   編集用  64 KiB": 64}
 INK, MUTED, ACCENT = "#112e3f", "#4a6272", "#006e64"
@@ -96,16 +97,19 @@ class Reader:
         if sys.version_info < (3, 14):
             raise RuntimeError("Python 3.14 以降で起動してください。")
         archive = archive_type(path, low_memory)
+        built_ms = None
         if source:
+            start = perf_counter_ns()
             if block_kib:
                 from foldram import create
                 create(source, unused(path), block_size=block_kib * 1024)
             else:
                 from foldfast import build
                 build(source, unused(path))
+            built_ms = (perf_counter_ns() - start) / 1e6
         new = archive(path, cache_bytes=budget)
         try:
-            result = path, path.stat().st_size, new.stats()
+            result = path, path.stat().st_size, dict(new.stats(), built_ms=built_ms)
             self.close()
         except BaseException:
             new.close()
@@ -169,6 +173,7 @@ class Desktop:
     def __init__(self, root):
         self.root = root
         self.reader = Reader()
+        self.queries = None
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="FoldRAM")
         self.path, self.busy, self.closing = None, False, False
         self.data, self.start, self.size = b"", 0, 0
@@ -212,6 +217,7 @@ class Desktop:
         self.unit.pack(side="left")
         self.button(head, "開く…", self.choose, False, "right")
         self.button(head, "作成…", self.create, False, "right")
+        self.button(head, "圧縮集計…", self.open_queries, False, "right").configure(style="Go.TButton")
 
         bar = self.row(1)
         self.button(bar, "閉じる", lambda: self.run("閉じています", self.reader.close, self.closed), side="right")
@@ -349,11 +355,13 @@ class Desktop:
             return
         self.busy = True
         self.enable()
-        self.status.set("配信とファイルを閉じています。")
+        self.status.set("処理を終えてファイルを閉じています。")
+        if self.queries is not None and self.queries.winfo_exists():
+            self.queries.close()
         future = self.pool.submit(self.reader.close)
 
         def finish():
-            if not future.done():
+            if not future.done() or (self.queries is not None and self.queries.winfo_exists()):
                 self.root.after(30, finish)
                 return
             self.pool.shutdown(wait=False)
@@ -413,7 +421,20 @@ class Desktop:
         if path:
             self.run("復元中", self.reader.export, self.report, Path(path))
 
+    def open_queries(self, path=None):
+        from foldquery_ui import QueryWindow
+        if self.queries is None or not self.queries.winfo_exists():
+            self.queries = QueryWindow(self.root, path)
+        else:
+            self.queries.deiconify()
+            self.queries.lift()
+            if path:
+                self.queries.load(path)
+
     def open(self, path, source=None):
+        if path.suffix.lower() == ".frq":
+            self.open_queries(path)
+            return
         if self.url.get():
             def stopped(_):
                 self.serving(None)
@@ -473,7 +494,10 @@ class Desktop:
         self.path, self.stored, stats = result
         self.show_preview()
         self.active_low = stats.get("low_memory", False)
-        self.kind.configure(text="FRX  読み出し用" if self.path.suffix.lower() == ".frx" else "FRAM  編集対応")
+        kind = "FRX  読み出し用" if self.path.suffix.lower() == ".frx" else "FRAM  編集対応"
+        if stats.get("built_ms") is not None:
+            kind += f"  ·  作成 {stats['built_ms']:,.1f} ms"
+        self.kind.configure(text=kind)
         self.active_limit = stats["cache_bytes"] // MIB
         self.path_text.set(str(self.path))
         self.root.title(f"{self.path.name}   ·   {TITLE}")

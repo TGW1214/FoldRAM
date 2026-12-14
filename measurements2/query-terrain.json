@@ -1,0 +1,939 @@
+{
+  "source": {
+    "name": "Covertype",
+    "author": "J. Blackard (1998), UCI",
+    "license": "CC BY 4.0",
+    "doi": "https://doi.org/10.24432/C50K5N",
+    "gzip_sha256": "614360d0257557dd1792834a85a1cdebfadc3c4f30b011d56afee7ffb5b15771",
+    "columns": [
+      "aspect",
+      "slope",
+      "elevation"
+    ]
+  },
+  "rows": 581012,
+  "seed": 20261214,
+  "repeats": 11,
+  "os": "Windows-11-10.0.26300-SP0",
+  "python": "3.14.6",
+  "sqlite": "3.50.4",
+  "zstd": "1.5.7",
+  "native_frq": true,
+  "reference_scan": "C",
+  "zig": "0.14.1",
+  "flags": [
+    "-O3",
+    "-shared",
+    "-target",
+    "x86_64-windows-gnu",
+    "-mcpu=native"
+  ],
+  "verified_all_results": true,
+  "methodology": [
+    "UCI records projected to (aspect, slope, elevation), original order.",
+    "Packed little-endian signed int32 triples (a,b,v). Parameters [s,u] select a >= s and b >= u. Selective uses a == s. Answers are count, sum(v), min(v), max(v), and sum(v*b) for weighted, otherwise zero.",
+    "Fresh process per build and per method/workload. Raw build generates the fixture. Other builds include reading it. SQLite includes both table and covering index (a,b,v). Zstd uses level 3.",
+    "Raw, compact (three contiguous int16 columns) and Zstd inputs stay in RAM. Each Zstd query decompresses the full input and uses the same scan as raw. Decoded runs Table.rows() and a Python scan. FRQ runs Table.query() directly.",
+    "Setup includes opening data and loading the reference DLL, if used. First query timed separately. Warm median excludes first. OS caches not cleared. Peak working set includes Python and resident mappings."
+  ],
+  "builds": {
+    "raw": {
+      "build_ms": 436.3914,
+      "stored_bytes": 6972144,
+      "peak_working_set_bytes": 28016640,
+      "working_set_bytes": 27422720,
+      "private_commit_bytes": 17534976
+    },
+    "compact": {
+      "build_ms": 57.2181,
+      "stored_bytes": 3486072,
+      "peak_working_set_bytes": 47570944,
+      "working_set_bytes": 41054208,
+      "private_commit_bytes": 31834112
+    },
+    "zstd": {
+      "build_ms": 27.9084,
+      "stored_bytes": 2425151,
+      "peak_working_set_bytes": 40148992,
+      "working_set_bytes": 34263040,
+      "private_commit_bytes": 24576000
+    },
+    "frq": {
+      "build_ms": 426.9253,
+      "stored_bytes": 1888757,
+      "peak_working_set_bytes": 44539904,
+      "working_set_bytes": 40980480,
+      "private_commit_bytes": 32546816
+    },
+    "sqlite": {
+      "build_ms": 526.2172,
+      "stored_bytes": 17469440,
+      "peak_working_set_bytes": 39981056,
+      "working_set_bytes": 35041280,
+      "private_commit_bytes": 24465408
+    }
+  },
+  "trials": {
+    "broad": {
+      "parameters": [
+        [
+          180,
+          10
+        ],
+        [
+          187,
+          11
+        ],
+        [
+          194,
+          12
+        ],
+        [
+          201,
+          13
+        ],
+        [
+          208,
+          14
+        ],
+        [
+          215,
+          10
+        ],
+        [
+          222,
+          11
+        ],
+        [
+          182,
+          12
+        ],
+        [
+          189,
+          13
+        ],
+        [
+          196,
+          14
+        ],
+        [
+          203,
+          10
+        ],
+        [
+          210,
+          11
+        ]
+      ],
+      "answers": [
+        [
+          160215,
+          471047818,
+          1882,
+          3857,
+          0
+        ],
+        [
+          143098,
+          419233286,
+          1882,
+          3857,
+          0
+        ],
+        [
+          127102,
+          370945901,
+          1882,
+          3857,
+          0
+        ],
+        [
+          112051,
+          325647893,
+          1882,
+          3857,
+          0
+        ],
+        [
+          97739,
+          282625216,
+          1882,
+          3857,
+          0
+        ],
+        [
+          133745,
+          391874343,
+          1882,
+          3857,
+          0
+        ],
+        [
+          119707,
+          349608945,
+          1882,
+          3857,
+          0
+        ],
+        [
+          134971,
+          394424379,
+          1882,
+          3857,
+          0
+        ],
+        [
+          119066,
+          346480920,
+          1882,
+          3857,
+          0
+        ],
+        [
+          104229,
+          301855909,
+          1882,
+          3857,
+          0
+        ],
+        [
+          142367,
+          417558824,
+          1882,
+          3857,
+          0
+        ],
+        [
+          127045,
+          371350216,
+          1882,
+          3857,
+          0
+        ]
+      ],
+      "methods": {
+        "compact": {
+          "setup_ms": 2.2149,
+          "first_ms": 0.8025,
+          "warm_ms": [
+            0.8337,
+            0.6709,
+            0.8677,
+            0.5707,
+            0.6366,
+            0.7608,
+            0.6364,
+            0.6338,
+            0.6144,
+            0.7028,
+            0.6276
+          ],
+          "warm_median_ms": 0.6366,
+          "peak_working_set_bytes": 30953472,
+          "working_set_bytes": 30953472,
+          "private_commit_bytes": 21381120
+        },
+        "sqlite": {
+          "setup_ms": 0.2183,
+          "first_ms": 12.0168,
+          "warm_ms": [
+            10.358,
+            9.5979,
+            8.6521,
+            7.933,
+            9.0649,
+            8.4873,
+            10.0119,
+            9.1477,
+            8.5354,
+            9.9107,
+            9.1863
+          ],
+          "warm_median_ms": 9.1477,
+          "peak_working_set_bytes": 29683712,
+          "working_set_bytes": 29683712,
+          "private_commit_bytes": 19574784
+        },
+        "frq": {
+          "setup_ms": 1.4848,
+          "first_ms": 0.1558,
+          "warm_ms": [
+            0.1032,
+            0.0943,
+            0.0893,
+            0.0882,
+            0.1015,
+            0.0936,
+            0.0885,
+            0.0886,
+            0.1946,
+            0.1275,
+            0.0919
+          ],
+          "warm_median_ms": 0.0936,
+          "peak_working_set_bytes": 29384704,
+          "working_set_bytes": 29384704,
+          "private_commit_bytes": 17993728
+        },
+        "frq_python": {
+          "setup_ms": 1.5071,
+          "first_ms": 2.3426,
+          "warm_ms": [
+            2.1807,
+            2.1163,
+            2.072,
+            2.0419,
+            2.0448,
+            1.998,
+            1.9812,
+            1.9892,
+            2.0327,
+            2.0432,
+            2.0835
+          ],
+          "warm_median_ms": 2.0432,
+          "peak_working_set_bytes": 29872128,
+          "working_set_bytes": 29872128,
+          "private_commit_bytes": 18190336
+        },
+        "decoded": {
+          "setup_ms": 1.5415,
+          "first_ms": 90.9353,
+          "warm_ms": [
+            90.399,
+            78.5493,
+            81.6588,
+            81.4318,
+            82.308,
+            77.3622,
+            73.8309,
+            73.0257,
+            72.7984,
+            80.3957,
+            77.8293
+          ],
+          "warm_median_ms": 78.5493,
+          "peak_working_set_bytes": 36540416,
+          "working_set_bytes": 32698368,
+          "private_commit_bytes": 20840448
+        },
+        "zstd": {
+          "setup_ms": 1.5348,
+          "first_ms": 11.2437,
+          "warm_ms": [
+            11.2399,
+            11.2322,
+            13.2189,
+            12.0324,
+            15.1546,
+            13.0503,
+            12.9412,
+            10.2918,
+            10.5162,
+            10.083,
+            10.6155
+          ],
+          "warm_median_ms": 11.2399,
+          "peak_working_set_bytes": 45953024,
+          "working_set_bytes": 29978624,
+          "private_commit_bytes": 20312064
+        },
+        "raw": {
+          "setup_ms": 2.9994,
+          "first_ms": 0.6833,
+          "warm_ms": [
+            0.5209,
+            0.4582,
+            0.4679,
+            0.4498,
+            0.4441,
+            0.4719,
+            0.4454,
+            0.4432,
+            0.4546,
+            0.4708,
+            0.4494
+          ],
+          "warm_median_ms": 0.4546,
+          "peak_working_set_bytes": 33742848,
+          "working_set_bytes": 33742848,
+          "private_commit_bytes": 24182784
+        }
+      }
+    },
+    "selective": {
+      "parameters": [
+        [
+          180,
+          10
+        ],
+        [
+          187,
+          11
+        ],
+        [
+          194,
+          12
+        ],
+        [
+          201,
+          13
+        ],
+        [
+          208,
+          14
+        ],
+        [
+          215,
+          10
+        ],
+        [
+          222,
+          11
+        ],
+        [
+          182,
+          12
+        ],
+        [
+          189,
+          13
+        ],
+        [
+          196,
+          14
+        ],
+        [
+          203,
+          10
+        ],
+        [
+          210,
+          11
+        ]
+      ],
+      "answers": [
+        [
+          1122,
+          3420747,
+          2139,
+          3470,
+          0
+        ],
+        [
+          664,
+          1985633,
+          2141,
+          3448,
+          0
+        ],
+        [
+          620,
+          1842089,
+          2082,
+          3481,
+          0
+        ],
+        [
+          628,
+          1882427,
+          1997,
+          3449,
+          0
+        ],
+        [
+          555,
+          1641533,
+          2111,
+          3418,
+          0
+        ],
+        [
+          627,
+          1861700,
+          2083,
+          3670,
+          0
+        ],
+        [
+          619,
+          1831990,
+          2056,
+          3445,
+          0
+        ],
+        [
+          591,
+          1760515,
+          2040,
+          3450,
+          0
+        ],
+        [
+          570,
+          1684620,
+          2022,
+          3491,
+          0
+        ],
+        [
+          555,
+          1655020,
+          2027,
+          3458,
+          0
+        ],
+        [
+          811,
+          2420076,
+          2075,
+          3445,
+          0
+        ],
+        [
+          643,
+          1915444,
+          2124,
+          3461,
+          0
+        ]
+      ],
+      "methods": {
+        "raw": {
+          "setup_ms": 2.894,
+          "first_ms": 0.6331,
+          "warm_ms": [
+            0.5269,
+            0.4435,
+            0.4385,
+            0.4617,
+            0.4438,
+            0.4354,
+            0.4539,
+            0.4451,
+            0.4368,
+            0.4508,
+            0.4447
+          ],
+          "warm_median_ms": 0.4447,
+          "peak_working_set_bytes": 34463744,
+          "working_set_bytes": 34463744,
+          "private_commit_bytes": 24641536
+        },
+        "decoded": {
+          "setup_ms": 1.4103,
+          "first_ms": 70.4261,
+          "warm_ms": [
+            70.9663,
+            71.2733,
+            73.1171,
+            72.9354,
+            73.5665,
+            72.3321,
+            70.0077,
+            69.7228,
+            70.2326,
+            73.8414,
+            71.357
+          ],
+          "warm_median_ms": 71.357,
+          "peak_working_set_bytes": 36413440,
+          "working_set_bytes": 32829440,
+          "private_commit_bytes": 20992000
+        },
+        "frq_python": {
+          "setup_ms": 1.3979,
+          "first_ms": 2.2454,
+          "warm_ms": [
+            1.9736,
+            1.9698,
+            2.003,
+            1.9197,
+            2.0122,
+            2.0416,
+            1.9372,
+            1.9113,
+            1.9714,
+            1.9807,
+            1.9699
+          ],
+          "warm_median_ms": 1.9714,
+          "peak_working_set_bytes": 30261248,
+          "working_set_bytes": 30261248,
+          "private_commit_bytes": 18534400
+        },
+        "frq": {
+          "setup_ms": 1.3685,
+          "first_ms": 0.1745,
+          "warm_ms": [
+            0.096,
+            0.0979,
+            0.089,
+            0.0869,
+            0.0866,
+            0.0867,
+            0.0864,
+            0.0864,
+            0.0854,
+            0.0844,
+            0.0854
+          ],
+          "warm_median_ms": 0.0866,
+          "peak_working_set_bytes": 29347840,
+          "working_set_bytes": 29347840,
+          "private_commit_bytes": 17907712
+        },
+        "compact": {
+          "setup_ms": 1.7497,
+          "first_ms": 0.3388,
+          "warm_ms": [
+            0.3244,
+            0.2932,
+            0.2903,
+            0.3022,
+            0.3001,
+            0.2885,
+            0.2839,
+            0.283,
+            0.2769,
+            0.3037,
+            0.287
+          ],
+          "warm_median_ms": 0.2903,
+          "peak_working_set_bytes": 30486528,
+          "working_set_bytes": 30486528,
+          "private_commit_bytes": 20660224
+        },
+        "zstd": {
+          "setup_ms": 1.8779,
+          "first_ms": 12.5939,
+          "warm_ms": [
+            12.048,
+            13.2678,
+            11.0303,
+            11.273,
+            11.0416,
+            10.9539,
+            11.3936,
+            11.5476,
+            11.4715,
+            11.7915,
+            12.8234
+          ],
+          "warm_median_ms": 11.4715,
+          "peak_working_set_bytes": 45846528,
+          "working_set_bytes": 29470720,
+          "private_commit_bytes": 19456000
+        },
+        "sqlite": {
+          "setup_ms": 0.2553,
+          "first_ms": 0.329,
+          "warm_ms": [
+            0.107,
+            0.0868,
+            0.0623,
+            0.0505,
+            0.0645,
+            0.0647,
+            0.0545,
+            0.0531,
+            0.0554,
+            0.0671,
+            0.0574
+          ],
+          "warm_median_ms": 0.0623,
+          "peak_working_set_bytes": 27938816,
+          "working_set_bytes": 27938816,
+          "private_commit_bytes": 18149376
+        }
+      }
+    },
+    "weighted": {
+      "parameters": [
+        [
+          180,
+          10
+        ],
+        [
+          187,
+          11
+        ],
+        [
+          194,
+          12
+        ],
+        [
+          201,
+          13
+        ],
+        [
+          208,
+          14
+        ],
+        [
+          215,
+          10
+        ],
+        [
+          222,
+          11
+        ],
+        [
+          182,
+          12
+        ],
+        [
+          189,
+          13
+        ],
+        [
+          196,
+          14
+        ],
+        [
+          203,
+          10
+        ],
+        [
+          210,
+          11
+        ]
+      ],
+      "answers": [
+        [
+          160215,
+          471047818,
+          1882,
+          3857,
+          8433571259
+        ],
+        [
+          143098,
+          419233286,
+          1882,
+          3857,
+          7792580577
+        ],
+        [
+          127102,
+          370945901,
+          1882,
+          3857,
+          7159322035
+        ],
+        [
+          112051,
+          325647893,
+          1882,
+          3857,
+          6519829559
+        ],
+        [
+          97739,
+          282625216,
+          1882,
+          3857,
+          5870247759
+        ],
+        [
+          133745,
+          391874343,
+          1882,
+          3857,
+          7023105607
+        ],
+        [
+          119707,
+          349608945,
+          1882,
+          3857,
+          6491486543
+        ],
+        [
+          134971,
+          394424379,
+          1882,
+          3857,
+          7594069178
+        ],
+        [
+          119066,
+          346480920,
+          1882,
+          3857,
+          6930484556
+        ],
+        [
+          104229,
+          301855909,
+          1882,
+          3857,
+          6271443901
+        ],
+        [
+          142367,
+          417558824,
+          1882,
+          3857,
+          7496725960
+        ],
+        [
+          127045,
+          371350216,
+          1882,
+          3857,
+          6905873421
+        ]
+      ],
+      "methods": {
+        "decoded": {
+          "setup_ms": 1.4326,
+          "first_ms": 82.8823,
+          "warm_ms": [
+            81.7801,
+            82.1492,
+            81.5491,
+            79.4754,
+            78.8748,
+            79.13,
+            79.5825,
+            78.7469,
+            80.6385,
+            80.5183,
+            79.8004
+          ],
+          "warm_median_ms": 79.8004,
+          "peak_working_set_bytes": 36417536,
+          "working_set_bytes": 33275904,
+          "private_commit_bytes": 21458944
+        },
+        "frq_python": {
+          "setup_ms": 1.4441,
+          "first_ms": 3.821,
+          "warm_ms": [
+            3.5622,
+            3.534,
+            3.5274,
+            3.414,
+            3.4158,
+            3.4989,
+            3.4006,
+            3.4429,
+            3.4238,
+            3.4952,
+            3.3921
+          ],
+          "warm_median_ms": 3.4429,
+          "peak_working_set_bytes": 30011392,
+          "working_set_bytes": 30011392,
+          "private_commit_bytes": 18366464
+        },
+        "frq": {
+          "setup_ms": 1.3961,
+          "first_ms": 0.3705,
+          "warm_ms": [
+            0.3303,
+            0.3264,
+            0.3149,
+            0.3144,
+            0.3035,
+            0.306,
+            0.3104,
+            0.3059,
+            0.3033,
+            0.3046,
+            0.3044
+          ],
+          "warm_median_ms": 0.306,
+          "peak_working_set_bytes": 28688384,
+          "working_set_bytes": 28688384,
+          "private_commit_bytes": 17149952
+        },
+        "sqlite": {
+          "setup_ms": 0.2891,
+          "first_ms": 15.1494,
+          "warm_ms": [
+            13.035,
+            11.8133,
+            10.7675,
+            9.8478,
+            11.5205,
+            10.3077,
+            12.3771,
+            13.2587,
+            10.4502,
+            12.4239,
+            11.3385
+          ],
+          "warm_median_ms": 11.5205,
+          "peak_working_set_bytes": 29954048,
+          "working_set_bytes": 29954048,
+          "private_commit_bytes": 19750912
+        },
+        "raw": {
+          "setup_ms": 2.8741,
+          "first_ms": 0.6746,
+          "warm_ms": [
+            0.5652,
+            0.5111,
+            0.585,
+            0.5887,
+            0.5252,
+            0.5183,
+            0.5285,
+            0.5161,
+            0.5135,
+            0.5117,
+            0.5201
+          ],
+          "warm_median_ms": 0.5201,
+          "peak_working_set_bytes": 34234368,
+          "working_set_bytes": 34234368,
+          "private_commit_bytes": 25079808
+        },
+        "compact": {
+          "setup_ms": 1.5544,
+          "first_ms": 0.8874,
+          "warm_ms": [
+            0.7765,
+            0.698,
+            0.6863,
+            0.6488,
+            0.7197,
+            0.6945,
+            0.7128,
+            0.6805,
+            0.6924,
+            0.7421,
+            0.721
+          ],
+          "warm_median_ms": 0.698,
+          "peak_working_set_bytes": 30507008,
+          "working_set_bytes": 30507008,
+          "private_commit_bytes": 20643840
+        },
+        "zstd": {
+          "setup_ms": 1.5161,
+          "first_ms": 11.2089,
+          "warm_ms": [
+            10.5644,
+            11.0952,
+            10.3095,
+            10.3863,
+            10.8563,
+            10.5214,
+            10.6643,
+            10.5113,
+            10.4033,
+            10.4882,
+            10.5592
+          ],
+          "warm_median_ms": 10.5214,
+          "peak_working_set_bytes": 45924352,
+          "working_set_bytes": 30007296,
+          "private_commit_bytes": 20615168
+        }
+      }
+    }
+  }
+}

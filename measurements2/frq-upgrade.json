@@ -1,0 +1,285 @@
+{
+  "python": "3.14.6",
+  "seed": 20261214,
+  "repeat": 3,
+  "old_sha256": "76fe52d062227547c5fc7a12294d9480ad70507409a455f9e0b024594b119240",
+  "new_sha256": "9c639dc89e5aa9f3e0d8d5ab5e5bcd89ed6df23099ebcca4299bf34cac2adda5",
+  "packer_sha256": "60ea523402589905a178b7d84108efc60e9b1314de9131982214eae57deb7f46",
+  "datasets": {
+    "terrain": {
+      "rows": 581012,
+      "columns": [
+        "aspect",
+        "slope",
+        "elevation"
+      ],
+      "source_sha256": "d061b7ad33a2e250b4d64ef7ef8efb4237808ac009e6cc0682a31f616c994c05",
+      "frq_sha256": "b7b7c8b6d52ea53042ecd2ca8d8b1cb07ad9d345a63bbd236faaed80685bc9eb",
+      "stored_bytes": 1888757,
+      "verified_identical": true,
+      "methods": {
+        "old_rows": {
+          "median_ms": 493.4813,
+          "median_peak_bytes": 44212224,
+          "samples": [
+            {
+              "ms": 415.0019,
+              "peak_working_set_bytes": 44322816,
+              "working_set_bytes": 40775680,
+              "private_commit_bytes": 31711232
+            },
+            {
+              "ms": 493.4813,
+              "peak_working_set_bytes": 43954176,
+              "working_set_bytes": 40763392,
+              "private_commit_bytes": 32604160
+            },
+            {
+              "ms": 510.3329,
+              "peak_working_set_bytes": 44212224,
+              "working_set_bytes": 40923136,
+              "private_commit_bytes": 31911936
+            }
+          ]
+        },
+        "new_rows": {
+          "median_ms": 39.0742,
+          "median_peak_bytes": 36237312,
+          "samples": [
+            {
+              "ms": 33.0262,
+              "peak_working_set_bytes": 36114432,
+              "working_set_bytes": 34226176,
+              "private_commit_bytes": 25542656
+            },
+            {
+              "ms": 39.0742,
+              "peak_working_set_bytes": 36237312,
+              "working_set_bytes": 34357248,
+              "private_commit_bytes": 25604096
+            },
+            {
+              "ms": 41.0364,
+              "peak_working_set_bytes": 37126144,
+              "working_set_bytes": 35065856,
+              "private_commit_bytes": 26349568
+            }
+          ]
+        },
+        "new_buffer": {
+          "median_ms": 6.5302,
+          "median_peak_bytes": 34447360,
+          "samples": [
+            {
+              "ms": 5.962,
+              "peak_working_set_bytes": 33898496,
+              "working_set_bytes": 33898496,
+              "private_commit_bytes": 25735168
+            },
+            {
+              "ms": 6.5302,
+              "peak_working_set_bytes": 34447360,
+              "working_set_bytes": 34447360,
+              "private_commit_bytes": 25546752
+            },
+            {
+              "ms": 6.7539,
+              "peak_working_set_bytes": 34459648,
+              "working_set_bytes": 34459648,
+              "private_commit_bytes": 25665536
+            }
+          ]
+        },
+        "old_csv": {
+          "median_ms": 1124.2637,
+          "median_peak_bytes": 37171200,
+          "samples": [
+            {
+              "ms": 1116.6716,
+              "peak_working_set_bytes": 37171200,
+              "working_set_bytes": 34095104,
+              "private_commit_bytes": 25206784
+            },
+            {
+              "ms": 1124.2637,
+              "peak_working_set_bytes": 37212160,
+              "working_set_bytes": 34070528,
+              "private_commit_bytes": 24956928
+            },
+            {
+              "ms": 1176.9022,
+              "peak_working_set_bytes": 37158912,
+              "working_set_bytes": 34082816,
+              "private_commit_bytes": 25116672
+            }
+          ]
+        },
+        "new_csv": {
+          "median_ms": 120.3283,
+          "median_peak_bytes": 29339648,
+          "samples": [
+            {
+              "ms": 101.0851,
+              "peak_working_set_bytes": 29200384,
+              "working_set_bytes": 27328512,
+              "private_commit_bytes": 18948096
+            },
+            {
+              "ms": 120.3283,
+              "peak_working_set_bytes": 29347840,
+              "working_set_bytes": 27267072,
+              "private_commit_bytes": 17920000
+            },
+            {
+              "ms": 144.2471,
+              "peak_working_set_bytes": 29339648,
+              "working_set_bytes": 27463680,
+              "private_commit_bytes": 18837504
+            }
+          ]
+        }
+      }
+    },
+    "sales": {
+      "rows": 1048576,
+      "columns": [
+        "store",
+        "units",
+        "price"
+      ],
+      "source_sha256": "55d35067e3b81e2e8d132c39744a94c4d76d2bc64670fb7c0106b91eb5e1b6a5",
+      "frq_sha256": "ebc3c74830ea890194ffd04078e25188e628700d19cc8d6c63c337816047b06c",
+      "stored_bytes": 2884093,
+      "verified_identical": true,
+      "methods": {
+        "old_rows": {
+          "median_ms": 786.8527,
+          "median_peak_bytes": 48914432,
+          "samples": [
+            {
+              "ms": 737.5103,
+              "peak_working_set_bytes": 48562176,
+              "working_set_bytes": 45576192,
+              "private_commit_bytes": 35856384
+            },
+            {
+              "ms": 894.5561,
+              "peak_working_set_bytes": 48914432,
+              "working_set_bytes": 45953024,
+              "private_commit_bytes": 36802560
+            },
+            {
+              "ms": 786.8527,
+              "peak_working_set_bytes": 49143808,
+              "working_set_bytes": 46174208,
+              "private_commit_bytes": 36634624
+            }
+          ]
+        },
+        "new_rows": {
+          "median_ms": 73.1656,
+          "median_peak_bytes": 42561536,
+          "samples": [
+            {
+              "ms": 73.672,
+              "peak_working_set_bytes": 41943040,
+              "working_set_bytes": 40050688,
+              "private_commit_bytes": 31342592
+            },
+            {
+              "ms": 61.9155,
+              "peak_working_set_bytes": 42844160,
+              "working_set_bytes": 40767488,
+              "private_commit_bytes": 31907840
+            },
+            {
+              "ms": 73.1656,
+              "peak_working_set_bytes": 42561536,
+              "working_set_bytes": 40488960,
+              "private_commit_bytes": 31744000
+            }
+          ]
+        },
+        "new_buffer": {
+          "median_ms": 14.8144,
+          "median_peak_bytes": 40046592,
+          "samples": [
+            {
+              "ms": 9.5074,
+              "peak_working_set_bytes": 39903232,
+              "working_set_bytes": 39903232,
+              "private_commit_bytes": 30748672
+            },
+            {
+              "ms": 15.4832,
+              "peak_working_set_bytes": 40108032,
+              "working_set_bytes": 40108032,
+              "private_commit_bytes": 31207424
+            },
+            {
+              "ms": 14.8144,
+              "peak_working_set_bytes": 40046592,
+              "working_set_bytes": 40046592,
+              "private_commit_bytes": 31158272
+            }
+          ]
+        },
+        "old_csv": {
+          "median_ms": 2354.4834,
+          "median_peak_bytes": 36425728,
+          "samples": [
+            {
+              "ms": 2450.9034,
+              "peak_working_set_bytes": 36626432,
+              "working_set_bytes": 33431552,
+              "private_commit_bytes": 24072192
+            },
+            {
+              "ms": 2112.9922,
+              "peak_working_set_bytes": 36425728,
+              "working_set_bytes": 33415168,
+              "private_commit_bytes": 24866816
+            },
+            {
+              "ms": 2354.4834,
+              "peak_working_set_bytes": 36102144,
+              "working_set_bytes": 33312768,
+              "private_commit_bytes": 23896064
+            }
+          ]
+        },
+        "new_csv": {
+          "median_ms": 222.0631,
+          "median_peak_bytes": 29319168,
+          "samples": [
+            {
+              "ms": 222.0631,
+              "peak_working_set_bytes": 29368320,
+              "working_set_bytes": 27480064,
+              "private_commit_bytes": 18837504
+            },
+            {
+              "ms": 251.5445,
+              "peak_working_set_bytes": 29204480,
+              "working_set_bytes": 27348992,
+              "private_commit_bytes": 18796544
+            },
+            {
+              "ms": 200.803,
+              "peak_working_set_bytes": 29319168,
+              "working_set_bytes": 27430912,
+              "private_commit_bytes": 18944000
+            }
+          ]
+        }
+      }
+    }
+  },
+  "methodology": [
+    "Temporary fresh files including fsync. New process per build, shuffled order. No OS cache flush.",
+    "rows starts with resident little-endian int32 triples, including iter_unpack. buffer consumes those same bytes directly.",
+    "csv includes opening and parsing a UTF-8 file with a header and the three integer columns. CSV preparation excluded.",
+    "SHA-256 checked on all FRQs. Full table restored using the previous reader and compared to the raw source.",
+    "UCI Covertype, J. Blackard (1998), CC BY 4.0, https://doi.org/10.24432/C50K5N, aspect/slope/elevation. Sales is synthetic."
+  ]
+}

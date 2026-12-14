@@ -8,3 +8,6 @@
 *.c text eol=lf
 *.fram binary
 *.frx binary
+*.frq binary
+*.fmx binary
+digit_examples.bin binary
