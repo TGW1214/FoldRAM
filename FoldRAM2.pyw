@@ -180,6 +180,17 @@ class Reader:
         finally:
             self.scanned += self.store.stats()["disk_reads"] - before
 
+    def find(self, pattern, after, progress=None):
+        """Next place after `after` where the pattern begins. Starts over from the top once."""
+        import foldfind
+        place = self.scan(lambda: foldfind.find(self.store, pattern, after + 1, progress=progress))
+        wrapped = place < 0
+        if wrapped:
+            place = self.scan(lambda: foldfind.find(self.store, pattern, 0, progress=progress))
+        if place < 0:
+            return None, wrapped, None
+        return place, wrapped, self.preview(place)
+
     def verify(self, progress=None):
         digest = self.scan(self.store.verify, progress)
         return f"検証済み    SHA-256   {digest}", self.stats()
@@ -206,6 +217,7 @@ class Desktop:
         self.path, self.busy, self.closing = None, False, False
         self.data, self.start, self.size = b"", 0, 0
         self.address = tk.StringVar(value="0")
+        self.needle = tk.StringVar()
         self.path_text = tk.StringVar(value="ファイルを選んでください")
         self.status = tk.StringVar(value="保存形式を選んで作成するか、既存の .frx または .fram を開いてください。")
         self.limit = tk.StringVar(value="16")
@@ -281,6 +293,11 @@ class Desktop:
         self.button(tools, "読み出す", self.read).configure(style="Go.TButton")
         self.previous = self.button(tools, "前へ", lambda: self.read(max(0, self.start - LENGTH)))
         self.next = self.button(tools, "次へ", lambda: self.read(self.start + LENGTH))
+        self.label(tools, "検索", 10, INK).pack(side="left", padx=(16, 0))
+        self.search = ttk.Entry(tools, textvariable=self.needle, width=18, font=("Consolas", 11))
+        self.search.pack(side="left", padx=(6, 4))
+        self.search.bind("<Return>", lambda _: self.find_next())
+        self.button(tools, "次を探す", self.find_next)
         mode = ttk.Combobox(tools, textvariable=self.format, values=("16進数", "UTF-8"), state="readonly", width=8)
         mode.pack(side="right")
         mode.bind("<<ComboboxSelected>>", lambda _: self.render())
@@ -344,6 +361,7 @@ class Desktop:
         if not self.url.get():
             self.copy.configure(state="disabled")
         self.offset.configure(state="disabled" if self.busy or not self.path else "normal")
+        self.search.configure(state="disabled" if self.busy or not self.path else "normal")
         if not self.start:
             self.previous.configure(state="disabled")
         if self.start + LENGTH >= self.size:
@@ -605,6 +623,35 @@ class Desktop:
                 self.status.set("位置には整数を入力してください。16進数には 0x を付けます。")
                 return
         self.run("読み出し中", self.reader.preview, self.previewed, offset)
+
+    def find_next(self):
+        """Jump to the next place where the text in the search box occurs in the original bytes."""
+        if self.busy or not self.path:
+            return
+        text = self.needle.get()
+        try:
+            pattern = bytes.fromhex(text[2:]) if text[:2].lower() == "0x" else text.encode("utf-8")
+            if not pattern:
+                raise ValueError
+        except ValueError:
+            self.status.set("探す文字を入力してください。バイト列は 0x に続けて16進数で書きます（例：0x0d0a）。")
+            self.search.focus_set()
+            return
+        self.run("検索中", self.reader.find, self.found, pattern, self.start,
+                 track="表示中の位置は変わっていません。")
+
+    def found(self, result):
+        place, wrapped, preview = result
+        if place is None:
+            self.status.set("見つかりませんでした。ファイルは復元せずに調べました。")
+            return
+        only = wrapped and place == self.start
+        self.previewed(preview)
+        if only:
+            self.status.set("ほかには見つかりませんでした。表示中の位置が唯一の一致です。")
+        else:
+            again = "末尾まで見つからなかったので、先頭から探し直しました。" if wrapped else ""
+            self.status.set(f"位置 {place:,} で見つかりました。{again}もう一度押すと次を探します。")
 
     def previewed(self, result):
         self.start, self.data, stats = result

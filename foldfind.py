@@ -79,7 +79,7 @@ def _scan(data, pattern):
     return tuple(found)
 
 
-def _stored(pages, pattern, start, memory, counting):
+def _stored(pages, pattern, start, memory, counting, progress):
     """Yield (base, hits) in file order from `start` on, decoding a stored page once.
 
     A match lies inside one page or begins in the last len(pattern) - 1 bytes of a
@@ -94,9 +94,12 @@ def _stored(pages, pattern, start, memory, counting):
     plain = counting and edge < 512 and not any(pattern.endswith(pattern[:i]) for i in range(1, edge + 1))
     known, held = {}, 0
     first = start // size
+    step = max(1, CHUNK // size)
     before = b""
     for number in range(first, pages.count):
         base = number * size
+        if progress is not None and not number % step:
+            progress(base, pages.size)
         key = pages.key(number)
         keep = key is not None and number < pages.full and base >= start
         entry = known.get(key) if keep else None
@@ -126,19 +129,25 @@ def _stored(pages, pattern, start, memory, counting):
         if inside:
             yield base, inside
         before = tail
+    if progress is not None:
+        progress(pages.size, pages.size)
 
 
-def _linear(pages, pattern, start, counting):
+def _linear(pages, pattern, start, counting, progress):
     """Yield (base, hits) from overlapping 1 MiB pieces, for patterns longer than a page."""
     size, keep = pages.size, len(pattern) - 1
     while start + keep < size:
+        if progress is not None:
+            progress(start, size)
         offsets = _scan(pages.read(start, min(CHUNK + keep, size - start)), pattern)
         if offsets:
             yield start, len(offsets) if counting else offsets
         start += CHUNK
+    if progress is not None:
+        progress(size, size)
 
 
-def _search(reader, pattern, start, memory, counting):
+def _search(reader, pattern, start, memory, counting, progress):
     pattern = bytes(memoryview(pattern))    # bytes(5) would quietly mean five zero bytes
     if not pattern:
         raise ValueError("Empty pattern")
@@ -146,27 +155,29 @@ def _search(reader, pattern, start, memory, counting):
         raise ValueError("Expected a nonnegative start and memory budget")
     pages = _Pages(reader)
     if len(pattern) <= pages.page:
-        return _stored(pages, pattern, start, memory, counting)
-    return _linear(pages, pattern, start, counting)
+        return _stored(pages, pattern, start, memory, counting, progress)
+    return _linear(pages, pattern, start, counting, progress)
 
 
-def positions(reader, pattern, start=0, *, memory=MEMORY):
+def positions(reader, pattern, start=0, *, memory=MEMORY, progress=None):
     """Iterate, in ascending order, over every offset from `start` on where the pattern begins.
 
     Occurrences may overlap. `memory` bounds what is remembered about stored pages.
+    progress(done, total) is called about once per MiB of the file and once at
+    its end. An exception raised there stops the search.
     """
-    groups = _search(reader, pattern, start, memory, False)
+    groups = _search(reader, pattern, start, memory, False, progress)
     return (base + offset for base, offsets in groups for offset in offsets)
 
 
-def find(reader, pattern, start=0, *, memory=MEMORY):
+def find(reader, pattern, start=0, *, memory=MEMORY, progress=None):
     """Offset of the first occurrence at or after `start`, or -1."""
-    return next(positions(reader, pattern, start, memory=memory), -1)
+    return next(positions(reader, pattern, start, memory=memory, progress=progress), -1)
 
 
-def count(reader, pattern, start=0, *, memory=MEMORY):
+def count(reader, pattern, start=0, *, memory=MEMORY, progress=None):
     """Number of offsets from `start` on where the pattern begins, overlapping ones included."""
-    return sum(hits for _, hits in _search(reader, pattern, start, memory, True))
+    return sum(hits for _, hits in _search(reader, pattern, start, memory, True, progress))
 
 
 def open_file(path):

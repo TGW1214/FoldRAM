@@ -133,6 +133,51 @@ class ReaderWindowTests(WindowCase):
         self.assertIsNone(app.path)
         self.assertEqual(self.dialogs, [])
 
+    def test_search_jumps_to_matches_and_starts_over_at_the_end(self):
+        app = self.app
+        for name in ("example.frx", "example.fram"):
+            with self.subTest(file=name):
+                app.open(HERE / name)
+                self.settle()
+                app.needle.set("row 000100")
+                app.find_next()
+                self.settle()
+                first = app.start
+                self.assertEqual((first, app.data[:10]), (100 * 64 + 18, b"row 000100"))
+                self.assertIn("見つかりました", app.status.get())
+                self.assertEqual(app.address.get(), str(first))
+                # It occurs once, so the next search comes back to the same place.
+                app.find_next()
+                self.settle()
+                self.assertEqual(app.start, first)
+                self.assertIn("唯一", app.status.get())
+                # Bytes are written in hexadecimal. Every line of the sample ends 64 bytes after the last.
+                app.needle.set("0x0A")
+                app.find_next()
+                self.settle()
+                self.assertEqual((app.start, app.data[:1]), (100 * 64 + 63, b"\n"))
+                app.find_next()
+                self.settle()
+                self.assertEqual(app.start, 101 * 64 + 63)
+                # From the last line the search starts over at the top.
+                app.read(app.size - 1)
+                self.settle()
+                app.find_next()
+                self.settle()
+                self.assertEqual(app.start, 63)
+                self.assertIn("先頭から", app.status.get())
+                app.needle.set("no such text anywhere")
+                app.find_next()
+                self.settle()
+                self.assertEqual(app.start, 63)
+                self.assertIn("見つかりませんでした", app.status.get())
+                for text in ("", "0xzz", "0x"):
+                    app.needle.set(text)
+                    app.find_next()
+                    self.assertFalse(app.busy)
+                    self.assertIn("0x", app.status.get())
+        self.assertEqual(self.dialogs, [])
+
     def test_create_verify_and_export_report_progress(self):
         app = self.app
         source, data = self.source(9 * MIB)

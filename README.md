@@ -25,7 +25,7 @@ The desktop interface is in Japanese. To try your own file, click **作成…** 
 The v2.0.0 release predates the optimized FRX reader, Query and Matrix. The current source includes offline demos. All three launchers work with standard Python on Windows.
 
 * **Query** — Run `Start_FoldQuery.cmd` to try the million-row sales demo. Filter and aggregate signed integers without reconstructing rows. Tick **値ごとに分ける** (Split by value) for one result per store or per value of any column with up to 4,096 distinct values. A single total also shows the mean and the median, filters accept lists of values with `in`, and the rows that pass can be written to CSV. To import your own table, use a UTF-8 CSV with a header and one integer per field.
-* **Find** — `python.exe -B foldfind.py example.frx "stream 07" --count` counts a text in the original bytes of an FRX or FRAM without restoring the file. A page that an FRX stores once is searched once, however often the file repeats it. [Usage and timings in Japanese](FoldRAM_検索.md)
+* **Find** — `python.exe -B foldfind.py example.frx "stream 07" --count` counts a text in the original bytes of an FRX or FRAM without restoring the file, and the **検索** (Search) box of the reader jumps to the next match. A page that an FRX stores once is searched once, however often the file repeats it. [Usage and timings in Japanese](FoldRAM_検索.md)
 * **Matrix** — Run `Start_FoldMatrix.cmd` to draw a digit or classify 100 examples using a packed one-bit model. The comparison window shows recorded CPU and GPU timings. The interactive demo runs on the CPU.
 
 ```powershell

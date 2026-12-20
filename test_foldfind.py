@@ -211,6 +211,34 @@ class FindTests(unittest.TestCase):
             self.assertEqual(failed.returncode, 2)
             self.assertNotIn(b"Traceback", failed.stderr)
 
+    def test_progress_is_reported_and_can_stop_the_search(self):
+        rng = random.Random(12)
+        data = rng.randbytes(3 * 1024**2 + 500)
+        self.source.write_bytes(data)
+        fram = self.folder / "原本.bin.fram"
+        foldram.create(self.source, fram)
+        with self.image(data) as image, foldram.Store(fram) as store:
+            for reader in (image, store):
+                for pattern in (b"\x00\x01\x02\x03\x04", data[100:100 + 2 * 1024**2]):
+                    steps = []
+                    with self.subTest(reader=type(reader).__name__, length=len(pattern)):
+                        expected = len(reference(data, pattern))
+                        self.assertEqual(foldfind.count(reader, pattern, progress=lambda *step: steps.append(step)),
+                                         expected)
+                        self.assertEqual(steps[0], (0, len(data)))
+                        self.assertEqual(steps[-1], (len(data), len(data)))
+                        self.assertEqual(steps, sorted(steps))
+                        self.assertGreaterEqual(len(steps), 3)
+
+            def stop(done, total):
+                if done >= 1024**2:
+                    raise RuntimeError("stopped by the caller")
+
+            with self.assertRaisesRegex(RuntimeError, "stopped"):
+                foldfind.find(image, b"this text is absent", progress=stop)
+            # The reader is still usable afterwards.
+            self.assertEqual(foldfind.find(image, data[-7:]), len(data) - 7)
+
     def test_damaged_page_is_reported(self):
         rng = random.Random(8)
         data = rng.randbytes(6 * PAGE)
