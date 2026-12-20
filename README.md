@@ -25,6 +25,7 @@ The desktop interface is in Japanese. To try your own file, click **作成…** 
 The v2.0.0 release predates the optimized FRX reader, Query and Matrix. The current source includes offline demos. All three launchers work with standard Python on Windows.
 
 * **Query** — Run `Start_FoldQuery.cmd` to try the million-row sales demo. Filter and aggregate signed integers without reconstructing rows. Tick **値ごとに分ける** (Split by value) for one result per store or per value of any column with up to 4,096 distinct values. Each result also shows the mean and the median, filters accept lists of values with `in`, and the rows that pass can be written to CSV. To import your own table, use a UTF-8 CSV with a header and one integer per field.
+* **Find** — `python.exe -B foldfind.py example.frx "stream 07" --count` counts a text in the original bytes of an FRX or FRAM without restoring the file. A page that an FRX stores once is searched once, however often the file repeats it. [Usage and timings in Japanese](FoldRAM_検索.md)
 * **Matrix** — Run `Start_FoldMatrix.cmd` to draw a digit or classify 100 examples using a packed one-bit model. The comparison window shows recorded CPU and GPU timings. The interactive demo runs on the CPU.
 
 ```powershell
@@ -127,6 +128,8 @@ The log and sales examples are synthetic. `terrain.frq` contains aspect, slope a
 圧縮集計・行列演算・FRXの高速化を試すには最新版を使ってください。公開済みの v2.0.0 はこれらの変更より前の版です。比較グラフは ZIP を展開して `measurements2/upgrade.html` をブラウザーで開くと操作できます。
 
 2026年12月19日の変更で、作成・検証・復元の進み具合の表示と中止、値ごとの集計、配信の同時接続に対応しました。あわせて、ZIPから起動したときに通る「拡張なし」の経路を速くしました。同じPCで直前の版と比べると、16 MiBのソースコードを入れた `.fold` の全文復元が31.1秒から0.66秒、104万行のCSVの取り込みが3.62秒から1.05秒、手書き数字1枚の判定が2.27 msから0.57 msです。ファイル形式は変えていません。[変更内容と新旧の実測](FoldRAM_操作性と標準Pythonの高速化.md)
+
+2026年12月20日には、圧縮集計に平均・中央値・複数の値での絞り込み・条件に合う行の書き出しを加えました。[圧縮集計の説明](FoldRAM_圧縮集計.md)　FRXとFRAMを復元せずに文字列やバイト列を探す `foldfind.py` も追加しました。[検索の説明と実測](FoldRAM_検索.md)
 
 ### サンプルを開く
 
