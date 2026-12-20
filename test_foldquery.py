@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 from unittest.mock import patch
@@ -149,20 +150,24 @@ class QueryTests(unittest.TestCase):
                  ("shift", []), ("wide", [("price", ">=", 0)]), ("wide", []), ("skew", []),
                  ("skew", [("id", "in", [3, 70000, 66000])]), ("price", [("price", "==", 12)]),
                  ("id", [("id", "<", 1)]), ("price", [("id", "<", 0)])]
-        for budget in (foldquery.DEFAULT_CACHE, 0):
-            with Table(self.frq, budget) as t:
+        # A column too large to stay decoded during the call is decoded at every step instead.
+        for budget, work in ((foldquery.DEFAULT_CACHE, foldquery.WORK), (0, foldquery.WORK), (0, 0), (0, 9000)):
+            with patch.object(foldquery, "WORK", work), Table(self.frq, budget) as t:
                 for column, where in cases:
                     values = sorted(row[cols.index(column)] for row in reference_rows(cols, rows, where))
                     expected = [values[max(math.ceil(Fraction(str(share)) * len(values)), 1) - 1]
                                 if values else None for share in shares]
-                    with self.subTest(cache=budget, column=column, where=where):
+                    with self.subTest(cache=budget, work=work, column=column, where=where):
                         self.assertEqual(t.quantile(column, shares, where=where), expected)
                         self.assertEqual(t.quantile(column, 0.5, where=where),
                                          statistics.median_low(values) if values else None)
                 self.assertLessEqual(t.stats()["plane_bytes"], budget)
         with Table(self.frq) as t:
             self.assertEqual(t.quantile("price", []), [])
-            for share in (-0.1, 1.5, "x", None, float("nan"), [0.5, 2]):
+            prices = [row[1] for row in rows]
+            self.assertEqual(t.quantile("price", [Decimal("0.5"), True, 0]),
+                             [statistics.median_low(prices), max(prices), min(prices)])
+            for share in (-0.1, 1.5, "x", None, float("nan"), [0.5, 2], Decimal("Infinity"), float("inf")):
                 with self.subTest(share=share), self.assertRaises(ValueError):
                     t.quantile("price", share)
             for column, where in (("missing", ()), ("price", [("id", "like", 1)])):
@@ -192,7 +197,9 @@ class QueryTests(unittest.TestCase):
                 self.assertEqual(len(list(t.rows(cases[2]))), 9)
             self.assertEqual(expand.call_count, len(cols))
             where = [("store", "in", [8, -3]), ("id", ">=", BLOCK_ROWS - 5)]
-            t.export(self.out, where)
+            # Filters given as a one-pass iterator must not be used up before the rows are read.
+            self.assertEqual(list(t.rows(iter(where))), reference_rows(cols, rows, where))
+            t.export(self.out, iter(where))
             with self.out.open(newline="", encoding="utf-8") as f:
                 exported = list(csv.reader(f))
             self.assertEqual(exported[0], list(cols))
@@ -206,7 +213,7 @@ class QueryTests(unittest.TestCase):
                         t.export(self.out, bad)
                     self.assertFalse(self.out.exists())
                     with self.assertRaises(ValueError):
-                        list(t.rows(bad))
+                        t.rows(bad)     # Refused before the first row is asked for.
 
     def test_lists_of_values_filter_like_the_row_oracle_in_both_engines(self):
         rng = random.Random(31)
@@ -218,7 +225,12 @@ class QueryTests(unittest.TestCase):
                  [("store", "in", [4])], [("store", "not in", [4])], [("store", "in", [100, -100])],
                  [("price", "in", list(range(-341, 700, 7))), ("store", "in", [0, 2])],
                  [("id", "in", [BLOCK_ROWS + 5, 3]), ("units", "not in", [9])],
-                 [("id", "not in", frozenset(range(0, BLOCK_ROWS + 1027, 2)))]]
+                 # Lists longer than MANY values per block are tested on the rebuilt column.
+                 [("id", "not in", frozenset(range(0, BLOCK_ROWS + 1027, 2)))],
+                 [("id", "in", frozenset(range(1, BLOCK_ROWS + 1027, 3))), ("units", "!=", 0)],
+                 [("price", "in", set(range(-341, 700)) - {5, 6, 699}), ("id", "not in", range(40))],
+                 [("price", "not in", list(range(-341, 690)) + [10**15, LOW])]]
+        self.assertGreater(1027, foldquery.MANY)
         for engine in (foldquery.native, None):
             with patch.object(foldquery, "native", engine), Table(self.frq) as t:
                 for where in cases:
@@ -250,7 +262,8 @@ class QueryTests(unittest.TestCase):
             exported = list(csv.reader(f))
         self.assertEqual([tuple(map(int, row)) for row in exported[1:]],
                          [row for row in rows if row[0] not in (0, 1, 2) and row[1] < 50])
-        for extra in (["--quantile", "2"], ["--where", "store", "in", "1,x"]):
+        for extra in (["--quantile", "2"], ["--where", "store", "in", "1,x"],
+                      ["--group-by", "store", "--where", "store", "<", "-5", "--quantile", "abc"]):
             failed = subprocess.run([*base, "query", self.frq, "price", *extra], capture_output=True)
             self.assertNotEqual(failed.returncode, 0)
 

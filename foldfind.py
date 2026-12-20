@@ -1,18 +1,70 @@
 """Find a byte pattern in the original content of a FoldRAM file without restoring it.
 
-In an FRX, a page that is stored once is searched once, however often the file
-repeats it. Other readers are scanned from the start position to the end.
+A page or block that is stored once is searched once, however often the file
+repeats it. The search decodes pages itself and leaves the reader's cache alone.
 """
 import argparse
 import json
+import sqlite3
+import zlib
+from array import array
+from compression import zstd
 from itertools import islice
 from pathlib import Path
 
+import foldram
 from foldfast import PAGE, Image
 
 CHUNK = 1 << 20
 MEMORY = 64 << 20
+ENTRY = 320     # Rough cost in bytes of remembering one page, without its edges and matches
 NONE = ()
+
+
+class _Pages:
+    """What a search needs from a file of equal pages, some of which are stored only once.
+
+    This reads the page index of foldfast.Image and the block table of
+    foldram.Store directly, including blocks that are written but not yet flushed.
+    """
+
+    def __init__(self, reader):
+        if isinstance(reader, Image):
+            if reader.closed:
+                raise ValueError("Closed file")
+            index, decode, last = reader._index, reader._decode, reader._tail
+            self.page, self.size, self.full = PAGE, reader.size, reader._full_pages
+            self.key = index.__getitem__
+            self.load = lambda number: decode(index[number], PAGE if number < self.full else last)
+        elif isinstance(reader, foldram.Store):
+            reader._ready()
+            ids, dirty = reader._ids, reader._dirty
+            self.page, self.size = reader.block_size, reader.size
+            self.full = self.size // self.page
+            self.key = lambda number: None if number in dirty else ids[number]
+
+            def load(number):
+                if number in dirty:
+                    return bytes(dirty[number])
+                frame, length, crc, _ = reader._fetch(ids[number])
+                raw = foldram._decode(frame, length)
+                foldram._check(zlib.crc32(raw) == crc)
+                return raw
+
+            self.load = load
+        else:
+            raise TypeError("Expected a foldfast.Image or a foldram.Store")
+        self.count = -(-self.size // self.page)
+
+    def read(self, offset, length):
+        """Bytes of a range, decoded page by page without any cache."""
+        number, skip = divmod(offset, self.page)
+        parts, missing = [], skip + length
+        while missing > 0:
+            parts.append(self.load(number))
+            missing -= len(parts[-1])
+            number += 1
+        return b"".join(parts)[skip:skip + length]
 
 
 def _scan(data, pattern):
@@ -27,65 +79,75 @@ def _scan(data, pattern):
     return tuple(found)
 
 
-def _stored(image, pattern, page, memory):
-    """Yield (base, offsets) in file order from `page` on, decoding a stored page once.
+def _stored(pages, pattern, start, memory, counting):
+    """Yield (base, hits) in file order from `start` on, decoding a stored page once.
 
     A match lies inside one page or begins in the last len(pattern) - 1 bytes of a
     page and ends in the next. So the matches inside a page and its two edges say
-    everything about it, and they are remembered per stored page. Reads the page
-    index of foldfast.Image directly and leaves its page cache alone.
+    everything about it, and they are remembered per stored page until `memory`
+    bytes are in use. hits is a number when counting, otherwise offsets from base.
     """
     edge = len(pattern) - 1
-    limit = max(1, memory // (256 + 2 * edge))
-    known = {}
-    index, full, last = image._index, image._full_pages, image._tail
+    size = pages.page
+    code = "H" if size <= 65536 else "I"
+    # Without a border, occurrences cannot overlap and bytes.count() is exact.
+    plain = counting and edge < 512 and not any(pattern.endswith(pattern[:i]) for i in range(1, edge + 1))
+    known, held = {}, 0
+    first = start // size
     before = b""
-    for number in range(page, image.pages):
-        pointer = index[number]
-        size = PAGE if number < full else last
-        entry = known.get(pointer) if size == PAGE else None
+    for number in range(first, pages.count):
+        base = number * size
+        key = pages.key(number)
+        keep = key is not None and number < pages.full and base >= start
+        entry = known.get(key) if keep else None
         if entry is None:
-            data = image._decode(pointer, size)
-            entry = _scan(data, pattern), data[:edge], data[len(data) - edge:]
-            if size == PAGE and len(known) < limit:
-                known[pointer] = entry
+            data = pages.load(number)
+            if base < start:
+                found = tuple(at for at in _scan(data, pattern) if base + at >= start)
+                inside = len(found) if counting else found
+            elif plain:
+                inside = data.count(pattern)
+            else:
+                found = _scan(data, pattern)
+                inside = len(found) if counting else array(code, found) if found else NONE
+            entry = inside, data[:edge], data[len(data) - edge:]
+            cost = ENTRY + 2 * edge + (0 if counting else 4 * len(inside))
+            if keep and held + cost <= memory:
+                known[key] = entry
+                held += cost
         inside, head, tail = entry
-        base = number * PAGE
         if before:
+            at = base - len(before)
             crossing = _scan(before + head, pattern)
+            if at < start:
+                crossing = tuple(offset for offset in crossing if at + offset >= start)
             if crossing:
-                yield base - len(before), crossing
+                yield at, len(crossing) if counting else crossing
         if inside:
             yield base, inside
         before = tail
 
 
-def _linear(reader, pattern, start):
-    """Yield (base, offsets) from overlapping chunks of any reader with read_at()."""
-    size, keep = reader.size, len(pattern) - 1
+def _linear(pages, pattern, start, counting):
+    """Yield (base, hits) from overlapping 1 MiB pieces, for patterns longer than a page."""
+    size, keep = pages.size, len(pattern) - 1
     while start + keep < size:
-        data = reader.read_at(start, min(CHUNK + keep, size - start))
-        offsets = _scan(data, pattern)
+        offsets = _scan(pages.read(start, min(CHUNK + keep, size - start)), pattern)
         if offsets:
-            yield start, offsets
+            yield start, len(offsets) if counting else offsets
         start += CHUNK
 
 
-def _groups(reader, pattern, start, memory):
-    pattern = bytes(pattern)
+def _search(reader, pattern, start, memory, counting):
+    pattern = bytes(memoryview(pattern))    # bytes(5) would quietly mean five zero bytes
     if not pattern:
         raise ValueError("Empty pattern")
     if type(start) is not int or start < 0 or type(memory) is not int or memory < 0:
         raise ValueError("Expected a nonnegative start and memory budget")
-    if reader.closed:
-        raise ValueError("Closed file")
-    if isinstance(reader, Image) and len(pattern) <= PAGE:
-        groups = _stored(reader, pattern, start // PAGE, memory)
-    else:
-        groups = _linear(reader, pattern, start)
-    return ((base, offsets) if base >= start else
-            (base, tuple(offset for offset in offsets if base + offset >= start))
-            for base, offsets in groups)
+    pages = _Pages(reader)
+    if len(pattern) <= pages.page:
+        return _stored(pages, pattern, start, memory, counting)
+    return _linear(pages, pattern, start, counting)
 
 
 def positions(reader, pattern, start=0, *, memory=MEMORY):
@@ -93,7 +155,7 @@ def positions(reader, pattern, start=0, *, memory=MEMORY):
 
     Occurrences may overlap. `memory` bounds what is remembered about stored pages.
     """
-    groups = _groups(reader, pattern, start, memory)
+    groups = _search(reader, pattern, start, memory, False)
     return (base + offset for base, offsets in groups for offset in offsets)
 
 
@@ -104,17 +166,17 @@ def find(reader, pattern, start=0, *, memory=MEMORY):
 
 def count(reader, pattern, start=0, *, memory=MEMORY):
     """Number of offsets from `start` on where the pattern begins, overlapping ones included."""
-    return sum(len(offsets) for _, offsets in _groups(reader, pattern, start, memory))
+    return sum(hits for _, hits in _search(reader, pattern, start, memory, True))
 
 
 def open_file(path):
-    """Open an .frx or .fram for searching. The page cache is not used, so none is reserved."""
+    """Open an .frx or .fram for searching."""
     path = Path(path)
     if path.suffix.lower() == ".frx":
-        return Image(path, cache_bytes=0)
+        # The search keeps no decoded pages, but shared dictionaries are held within this budget.
+        return Image(path)
     if path.suffix.lower() == ".fram":
-        from foldram import Store
-        return Store(path)
+        return foldram.Store(path)
     raise ValueError("Expected an .frx or .fram file")
 
 
@@ -141,7 +203,7 @@ def main():
         print(json.dumps(result))
     except KeyboardInterrupt:
         raise SystemExit(130)
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, EOFError, sqlite3.Error, zstd.ZstdError) as exc:
         parser.error(str(exc))
 
 

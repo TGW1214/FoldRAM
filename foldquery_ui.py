@@ -2,6 +2,7 @@
 
 import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
+from fractions import Fraction
 from pathlib import Path
 from time import perf_counter_ns
 from tkinter import filedialog, messagebox, ttk
@@ -24,16 +25,20 @@ OPERATORS = ("==", "!=", ">", ">=", "<", "<=", "in", "not in")
 
 
 def figure(stats, key):
-    """One number of a result. The mean follows from the sum and the count."""
+    """One number of a result. The mean follows exactly from the sum and the count."""
     if key == "mean":
-        return stats["sum"] / stats["count"] if stats.get("count") else None
+        return Fraction(stats["sum"], stats["count"]) if stats.get("count") else None
     return stats.get(key)
 
 
-def shown(number):
+def shown(number, grouping=","):
+    """Text for a number. A mean gets two decimals without passing through a float."""
     if number is None:
         return "—"
-    return f"{number:,.2f}" if isinstance(number, float) else f"{number:,}"
+    if isinstance(number, Fraction):
+        cents = round(number * 100)
+        return f"{'-' if cents < 0 else ''}{abs(cents) // 100:{grouping}}.{abs(cents) % 100:02d}"
+    return f"{number:{grouping}}"
 
 
 class Session:
@@ -53,14 +58,16 @@ class Session:
         self.table = new
         return path, new.columns, new.row_count, size, built_ms
 
-    def query(self, column, where, multiply, by=None):
+    def query(self, column, where, multiply, by=None, median=True):
         start = perf_counter_ns()
         if by is not None:
             result = self.table.group(by, column, where=where, multiply=multiply)
             return result, (perf_counter_ns() - start) / 1e6, by, None
         result = self.table.query(column, where=where, multiply=multiply)
         ms = (perf_counter_ns() - start) / 1e6
-        # The median is a second pass over the bit planes, so it is timed on its own.
+        if not median:
+            return result, ms, by, None
+        # The median takes many passes over the bit planes, so it is timed on its own.
         start = perf_counter_ns()
         result["median"] = self.table.quantile(column, 0.5, where=where)
         return result, ms, by, (perf_counter_ns() - start) / 1e6
@@ -91,6 +98,7 @@ class QueryWindow(tk.Toplevel):
         self.summary = tk.StringVar(self)
         self.enabled = [tk.BooleanVar(self) for _ in range(3)]
         self.grouped = tk.BooleanVar(self)
+        self.with_median = tk.BooleanVar(self, True)
         self.filters, self.traces = [], []
         self.values = {}
         self.draw()
@@ -106,6 +114,8 @@ class QueryWindow(tk.Toplevel):
         style = ttk.Style(self)
         style.configure("Query.TCheckbutton", background="white", foreground=INK, font=(UI, 10))
         style.map("Query.TCheckbutton", background=[("active", "white")])
+        style.configure("Tint.TCheckbutton", background=TINT, foreground=MUTED, font=(UI, 10))
+        style.map("Tint.TCheckbutton", background=[("active", TINT)])
         style.configure("Query.Horizontal.TProgressbar", background=ACCENT, troughcolor="#d4e6e4",
                         borderwidth=0, thickness=5)
 
@@ -195,7 +205,13 @@ class QueryWindow(tk.Toplevel):
         self.single = []
         for i, (key, label) in enumerate(FIELDS, 2):
             result.rowconfigure(i, weight=1)
-            name = tk.Label(result, text=label, bg=TINT, fg=MUTED, font=(UI, 10))
+            if key == "median":
+                # On a table of many millions of rows the median takes far longer than the totals.
+                name = self.median_check = ttk.Checkbutton(
+                    result, text=label, variable=self.with_median, command=self.changed,
+                    style="Tint.TCheckbutton")
+            else:
+                name = tk.Label(result, text=label, bg=TINT, fg=MUTED, font=(UI, 10))
             name.grid(row=i, column=0, sticky="w")
             value = self.values[key] = tk.StringVar(self, "—")
             entry = tk.Entry(result, textvariable=value, width=21, font=("Consolas", 13, "bold"),
@@ -239,7 +255,7 @@ class QueryWindow(tk.Toplevel):
         if not self.samples:
             self.sample_btn.configure(state="disabled")
         for widget in (*self.checks, self.group_check, self.export_btn, self.run_btn, self.reset_btn,
-                       self.pick_btn):
+                       self.pick_btn, self.median_check):
             widget.configure(state="normal" if loaded else "disabled")
         self.copy_btn.configure(state="normal" if loaded and self.result else "disabled")
         self.column.configure(state="readonly" if loaded else "disabled")
@@ -436,7 +452,7 @@ class QueryWindow(tk.Toplevel):
         factor = self.factor.get() if self.enabled[0].get() else None
         by = self.by.get() if self.grouped.get() else None
         self.run("圧縮データを集計しています…", self.session.query, self.show_result,
-                 self.column.get(), where, factor, by)
+                 self.column.get(), where, factor, by, self.with_median.get())
 
     def show_result(self, output):
         self.result, ms, self.result_by, median_ms = output
@@ -448,8 +464,9 @@ class QueryWindow(tk.Toplevel):
         self.share.configure(value=fraction)
         for key, value in self.values.items():
             value.set(shown(figure(self.result, key)))
-        hint = "長い数値は「結果をコピー」で全桁を確認できます。" if any(
-            len(value.get()) > 21 for value in self.values.values()) else (
+        hint = ("長い数値は「結果をコピー」で全桁を確認できます。" if any(
+            len(value.get()) > 21 for value in self.values.values()) else
+            "時間は集計処理のみです。" if median_ms is None else
             f"時間は中央値を除く集計処理です。中央値は別に {median_ms:,.1f} ms。")
         self.status.set(f"該当率 {fraction:.2%}    ·    行を復元せずに集計しました。{hint}")
 
@@ -481,13 +498,13 @@ class QueryWindow(tk.Toplevel):
 
     def copy(self):
         if self.result_by is None:
-            text = "\n".join(f"{label}\t{figure(self.result, key)}" for key, label in FIELDS
+            text = "\n".join(f"{label}\t{shown(figure(self.result, key), '')}" for key, label in FIELDS
                              if figure(self.result, key) is not None)
         else:
             with_dot = any("dot" in stats for stats in self.result.values())
             fields = [(key, label) for key, label in COLUMNS if key != "dot" or with_dot]
             lines = ["\t".join([self.result_by, *(label for _, label in fields)])]
-            lines += ["\t".join([str(key), *(str(figure(stats, name)) for name, _ in fields)])
+            lines += ["\t".join([str(key), *(shown(figure(stats, name), "") for name, _ in fields)])
                       for key, stats in self.ordered()]
             text = "\n".join(lines)
         self.clipboard_clear()

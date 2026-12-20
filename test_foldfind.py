@@ -5,6 +5,7 @@ import random
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -131,13 +132,84 @@ class FindTests(unittest.TestCase):
             for pattern, start, memory in ((b"", 0, 1), (b"a", -1, 1), (b"a", 0.5, 1), (b"a", 0, -1), (b"a", 0, None)):
                 with self.subTest(pattern=pattern, start=start, memory=memory), self.assertRaises(ValueError):
                     foldfind.count(image, pattern, start, memory=memory)
+            for pattern in ("text", 5, None):
+                with self.subTest(pattern=pattern), self.assertRaises(TypeError):
+                    foldfind.find(image, pattern)
             with self.assertRaises(TypeError):
-                foldfind.find(image, "text")
+                foldfind.count(self.frx, b"a")
             self.assertEqual(foldfind.find(image, bytearray(b"ca")), 2)
         with self.assertRaises(ValueError):
             foldfind.find(image, b"a")
         with self.assertRaises(ValueError):
             foldfind.open_file(self.source)
+
+    def test_what_is_remembered_stays_within_the_budget(self):
+        # Every page is different and half of its bytes match, which is the costly case.
+        rng = random.Random(5)
+        data = b"".join(bytes(rng.choices(b" ab", weights=(2, 1, 1), k=PAGE)) for _ in range(600))
+        expected = data.count(b" ")
+        with self.image(data) as image:
+            tracemalloc.start()
+            try:
+                found = sum(1 for _ in foldfind.positions(image, b" ", memory=256 * 1024))
+                counted = foldfind.count(image, b" ", memory=256 * 1024)
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+        self.assertEqual((found, counted), (expected, expected))
+        self.assertLess(peak, 2 * 1024**2)
+
+    def test_search_leaves_the_page_cache_and_keeps_dictionaries(self):
+        rng = random.Random(6)
+        words = [bytes(rng.choices(b"abcdefghijklmnopqrstuvwxyz", k=rng.randrange(2, 9))) for _ in range(300)]
+        data = b" ".join(rng.choice(words) for _ in range(260000))
+        with self.image(data) as image:
+            layout = image.layout()
+            self.assertGreater(layout["records"]["shared"], 100)
+            for page in range(8):
+                image.read_at(page * PAGE, PAGE)
+            before = image.stats()
+            for pattern in (words[3] + b" " + words[4], data[5000:5000 + PAGE + 1]):
+                self.assertEqual(list(foldfind.positions(image, pattern)), reference(data, pattern))
+            after = image.stats()
+            self.assertEqual((after["hot_bytes"], after["hot_hits"], after["disk_reads"]),
+                             (before["hot_bytes"], before["hot_hits"], before["disk_reads"]))
+            # The page that first needed the dictionary is not cached, so look at a later one.
+            image.read_at(3 * PAGE, PAGE)
+            self.assertEqual(image.stats()["hot_hits"], before["hot_hits"] + 1)
+        with foldfind.open_file(self.frx) as image:
+            self.assertEqual(foldfind.count(image, b" "), data.count(b" "))
+            self.assertLessEqual(image.stats()["dictionaries_loaded"], layout["dictionaries"])
+
+    def test_store_blocks_are_decoded_once_and_pending_writes_are_searched(self):
+        rng = random.Random(9)
+        blocks = [rng.randbytes(4096) for _ in range(4)]
+        data = b"".join(blocks[i % 4] for i in range(60)) + b"short tail"
+        self.source.write_bytes(data)
+        fram = self.folder / "原本.bin.fram"
+        foldram.create(self.source, fram, block_size=4096)
+        needle = blocks[2][-6:] + blocks[3][:6]
+        with foldram.Store(fram) as store:
+            with patch.object(foldram.Store, "_fetch", autospec=True, side_effect=foldram.Store._fetch) as fetch:
+                self.assertEqual(list(foldfind.positions(store, needle)), reference(data, needle))
+                self.assertEqual(fetch.call_count, 5)
+            before = store.stats()
+            self.assertEqual(foldfind.count(store, blocks[1][:9]), 15)
+            after = store.stats()
+            self.assertEqual((after["hot_bytes"], after["warm_bytes"]), (before["hot_bytes"], before["warm_bytes"]))
+        with foldram.Store(fram, writable=True) as store:
+            store.write_at(3 * 4096 - 3, b"PENDING")
+            store.write_at(len(data), b" and PENDING again")
+            current = store.read_at(0, store.size)
+            self.assertEqual(list(foldfind.positions(store, b"PENDING")), reference(current, b"PENDING"))
+            self.assertEqual(list(foldfind.positions(store, needle)), reference(current, needle))
+            self.assertEqual(foldfind.count(store, current[-4200:]), 1)
+            store.flush()
+            self.assertEqual(list(foldfind.positions(store, b"PENDING")), reference(current, b"PENDING"))
+        for arguments in ([self.folder / "missing.fram", "x"], [self.folder / "missing.frx", "x"]):
+            failed = subprocess.run([sys.executable, "-B", foldfind.__file__, *arguments], capture_output=True)
+            self.assertEqual(failed.returncode, 2)
+            self.assertNotIn(b"Traceback", failed.stderr)
 
     def test_damaged_page_is_reported(self):
         rng = random.Random(8)

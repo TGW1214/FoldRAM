@@ -283,7 +283,8 @@ class QueryWindowTests(WindowCase):
         self.assertEqual(copied[0].split("\t")[0], "store")
         count, total, low, high, dot = expected[8].values()
         self.assertEqual(copied[0].split("\t")[1:], ["該当行数", "合計", "平均", "最小値", "最大値", "積和"])
-        self.assertEqual(copied[1].split("\t"), ["8", *map(str, (count, total, mean, low, high, dot))])
+        self.assertEqual(copied[1].split("\t"),
+                         ["8", str(count), str(total), f"{mean:.2f}", str(low), str(high), str(dot)])
         self.assertEqual(len(copied), 57)
         # A heading sorts by its column, largest first. A second click reverses the order.
         largest = max(expected, key=lambda key: expected[key]["sum"])
@@ -334,6 +335,22 @@ class QueryWindowTests(WindowCase):
         lines = target.read_text(encoding="utf-8").splitlines()
         self.assertEqual(lines[0], "store,price,id")
         self.assertEqual(lines[1:], [",".join(map(str, row)) for row in chosen])
+        # The median can be left out. The totals stay and its field shows no value.
+        window.with_median.set(False)
+        window.changed()
+        window.calculate()
+        self.pump(lambda: window.busy)
+        self.assertEqual(window.result["count"], len(chosen))
+        self.assertNotIn("median", window.result)
+        self.assertEqual(window.values["median"].get(), "—")
+        self.assertNotIn("中央値", window.status.get())
+        # A mean is exact where a float would lose the last digits.
+        from fractions import Fraction
+        self.assertEqual(self.ui.shown(self.ui.figure(dict(sum=9007199254740993, count=1), "mean")),
+                         "9,007,199,254,740,993.00")
+        self.assertEqual([self.ui.shown(Fraction(-7, 2)), self.ui.shown(Fraction(1, 3)),
+                          self.ui.shown(Fraction(1234567), ""), self.ui.shown(None), self.ui.shown(-1234)],
+                         ["-3.50", "0.33", "1234567.00", "—", "-1,234"])
         # Text that is not a number stops before any work starts.
         value.set("1, x")
         window.calculate()

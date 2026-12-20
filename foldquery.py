@@ -43,6 +43,9 @@ LOW, HIGH = -(1 << 63), (1 << 63) - 1
 EQ, NE, LT, GE, IN, OUT = range(6)   # IN and OUT take a list of values and run in Python only
 OPS = {"==": EQ, "!=": NE, "<": LT, ">=": GE, "<=": LT, ">": GE}
 PICK = bytes.maketrans(b"01", b"\0\1")
+SHOW = bytes.maketrans(b"\0\1", b"01")
+MANY = 1024                      # listed values beyond which a column is rebuilt to test them
+WORK = 64 << 20                  # bit planes one quantile() call may hold while it runs
 DECIMAL = re.compile(r"[+-]?[0-9]+")
 BREAK = re.compile(r"\r\n|\r|\n")
 LOG = re.compile(r"FoldRAM  DEMO  \|  row (\d+)  \|  stream (\d+)  \|  level (\d+)  \|  OK *")
@@ -357,11 +360,22 @@ def _compare(planes, key, op, full):
     return less if op == LT else full ^ less
 
 
+def _listed(values, keys):
+    """Rows whose value is one of many keys: one set lookup per row of the rebuilt column."""
+    chosen = bytes(map(frozenset(keys).__contains__, values))
+    return int(chosen[::-1].translate(SHOW), 2)
+
+
 def _select(planes, n, plan):
     """Rows of one block that pass every filter, as one bit per row."""
     mask = full = (1 << n) - 1
     for offset, bits, op, key in plan:
-        mask &= _compare(planes(offset, bits), key, op, full)
+        if op >= IN and len(key) > MANY:
+            # Walking the planes costs time per listed value, rebuilding the column does not.
+            found = _listed(planes.values(offset, bits), key)
+            mask &= found if op == IN else found ^ full
+        else:
+            mask &= _compare(planes(offset, bits), key, op, full)
         if not mask:
             break
     return mask
@@ -386,7 +400,7 @@ def _share(value):
     """A position from 0 to 1 as an exact fraction. 0.1 means one tenth, not its float."""
     try:
         share = Fraction(str(value)) if isinstance(value, float) else Fraction(value)
-    except (TypeError, ValueError, ZeroDivisionError):
+    except (TypeError, ValueError, ZeroDivisionError, OverflowError):
         share = None
     if share is None or not 0 <= share <= 1:
         raise ValueError("Expected a share from 0 to 1")
@@ -574,18 +588,21 @@ class Table:
                     self._held -= decoded.popitem(last=False)[1][1]
             return found
 
+        # One column of the block as offset values, for the tests that need rows.
+        planes.values = lambda offset, bits: _expand(data, n, Field(0, bits, offset))
         return planes
 
     def _conditions(self, where):
         conditions = []
         for name, op, value in where:
             if op in ("in", "not in"):
-                if (not isinstance(value, (list, tuple, set, frozenset))
+                if (not isinstance(value, (list, tuple, set, frozenset, range))
                         or any(type(v) is not int for v in value)):
                     raise ValueError("Expected a list of integers after in or not in")
                 conditions.append((self._column(name), IN if op == "in" else OUT, frozenset(value)))
             elif op not in OPS or type(value) is not int:
-                raise ValueError("Expected ==, !=, <, <=, > or >= and an integer")
+                raise ValueError("Expected ==, !=, <, <=, > or >= and an integer, "
+                                 "or in or not in and a list of integers")
             else:
                 conditions.append((self._column(name), OPS[op], value + (op in ("<=", ">"))))
         return conditions
@@ -681,6 +698,10 @@ class Table:
         of the selected rows at or below it, so 0.5 gives the lower median, 0 the
         minimum and 1 the maximum. A list of shares returns a list. With no selected
         row the answer is None.
+
+        Every step counts rows in every block. So that the planes are not decoded
+        again for each step, up to 64 MiB of them stay decoded during the call.
+        A larger column is decoded step by step and takes several times longer.
         """
         if self._data is None:
             raise ValueError("Closed FRQ")
@@ -688,7 +709,7 @@ class Table:
         shares = [_share(value) for value in ((q,) if single else q)]
         xi = self._column(column)
         conditions = self._conditions(where)
-        blocks = []
+        blocks, held = [], 0
         for n, fields in self._blocks:
             plan = _filters(fields, conditions)
             if plan is None:
@@ -696,8 +717,13 @@ class Table:
             planes = self._planes(n)
             mask = _select(planes, n, plan)
             if mask:
-                blocks.append((mask, mask.bit_count(), fields[xi], planes))
-        total = sum(hits for _, hits, _, _ in blocks)
+                x = fields[xi]
+                size = x.bits * ((n + 63) // 64 * 8)
+                ready = None
+                if held + size <= WORK:
+                    ready, held = planes(x.offset, x.bits), held + size
+                blocks.append((mask, mask.bit_count(), x, planes, ready))
+        total = sum(block[1] for block in blocks)
         answers = []
         for share in shares:
             if not total:
@@ -706,17 +732,17 @@ class Table:
             rank = max(-(-share.numerator * total // share.denominator), 1) - 1
             # Halve the range of values. `low` always has at most `rank` selected
             # rows below it and `high` has more, so they close in on the answer.
-            low = min(x.base for _, _, x, _ in blocks)
-            high = max(x.base + (1 << x.bits) for _, _, x, _ in blocks)
+            low = min(block[2].base for block in blocks)
+            high = max(block[2].base + (1 << block[2].bits) for block in blocks)
             while high - low > 1:
                 middle = (low + high) // 2
                 below = 0
-                for mask, hits, x, planes in blocks:
+                for mask, hits, x, planes, ready in blocks:
                     key = middle - x.base
                     if key >= 1 << x.bits:
                         below += hits
                     elif key > 0:
-                        below += _below(mask, planes(x.offset, x.bits), key)
+                        below += _below(mask, planes(x.offset, x.bits) if ready is None else ready, key)
                     if below > rank:
                         break
                 if below > rank:
@@ -730,11 +756,13 @@ class Table:
         """Reconstruct integer tuples in original order, one block at a time.
 
         With filters only the rows that pass are returned, and a block without
-        such a row is not decoded.
+        such a row is not decoded. A bad filter is refused here, not at the first row.
         """
         if self._data is None:
             raise ValueError("Closed FRQ")
-        conditions = self._conditions(where)
+        return self._rows(self._conditions(where))
+
+    def _rows(self, conditions):
         for n, fields in self._blocks:
             chosen = None
             if conditions:
@@ -750,11 +778,11 @@ class Table:
 
     def export(self, target, where=()):
         """Write the table, or the rows that pass the filters, as CSV with a header."""
-        self._conditions(where)     # Refuse a bad filter before creating the file.
+        rows = self.rows(where)     # Reads the filters once and refuses a bad one before the file exists.
         with _new(target) as out, io.TextIOWrapper(out, encoding="utf-8", newline="") as text:
             w = csv.writer(text)
             w.writerow(self.columns)
-            w.writerows(self.rows(where))
+            w.writerows(rows)
 
     def close(self):
         if self._data is not None:
@@ -809,6 +837,8 @@ def main():
                 if args.action == "export":
                     table.export(args.target, where)
                     return
+                for share in args.quantile:
+                    _share(share)   # Refused even when no group is left to rank.
 
                 def ranked(result, where):
                     if args.quantile:

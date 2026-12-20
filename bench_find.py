@@ -25,7 +25,7 @@ METHOD = [
     "Patterns: stamp, the 8-byte time stamp of one record. late, 12 random bytes of a block that changed in the "
     "seventh generation. common, a text that every record contains. absent, a text that never occurs.",
     "frx: foldfind.count() on the FRX, which decodes each stored page once.",
-    "frx_scan: the same count from reading the FRX from start to end in 1 MiB steps, as without the page index.",
+    "frx_scan: the same count from read_at() over the FRX from start to end in 1 MiB steps, without a page cache.",
     "original: bytes.find over a memory map of the uncompressed 1 GiB file.",
 ]
 
@@ -68,21 +68,28 @@ def worker(engine, work):
     wanted = patterns(source)
     out = dict(native_pages=bool(foldfast.pages_codec), native_rows=bool(foldfast.native))
     with source.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as original:
-        def direct(pattern):
-            total, at = 0, original.find(pattern)
+        def direct(pattern, data=original):
+            total, at = 0, data.find(pattern)
             while at >= 0:
-                total, at = total + 1, original.find(pattern, at + 1)
+                total, at = total + 1, data.find(pattern, at + 1)
+            return total
+
+        def scan(image, pattern):
+            total, keep, at = 0, len(pattern) - 1, 0
+            while at + keep < image.size:
+                total += direct(pattern, image.read_at(at, min(2**20 + keep, image.size - at)))
+                at += 2**20
             return total
 
         for name, pattern in wanted.items():
             out[f"original_{name}_ms"], expected = clock(lambda: direct(pattern))
-            with foldfast.Image(work / "snapshots.bin.frx", cache_bytes=0) as image:
+            with foldfind.open_file(work / "snapshots.bin.frx") as image:
                 out[f"frx_{name}_ms"], found = clock(lambda: foldfind.count(image, pattern))
-                if name == "stamp":
-                    scan = lambda: sum(len(offsets) for _, offsets in foldfind._linear(image, pattern, 0))
-                    out["frx_scan_stamp_ms"], scanned = clock(scan)
-                    if scanned != expected:
-                        raise SystemExit("The scan of the FRX disagrees with the original")
+            if name == "stamp":
+                with foldfast.Image(work / "snapshots.bin.frx", cache_bytes=0) as image:
+                    out["frx_scan_stamp_ms"], scanned = clock(lambda: scan(image, pattern))
+                if scanned != expected:
+                    raise SystemExit("The scan of the FRX disagrees with the original")
             if found != expected:
                 raise SystemExit(f"The count of {name} disagrees with the original")
             out[f"{name}_matches"] = expected
@@ -130,6 +137,8 @@ def main():
         return worker(args.worker, args.work)
     if args.trials < 1 or (args.out and args.out.exists()):
         parser.error("Use a positive number of trials and a new output path")
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)  # Now, not after minutes of measuring.
     text = json.dumps(measure(args.trials), indent=2, allow_nan=False)
     if args.out:
         with args.out.open("x", encoding="utf-8", newline="\n") as out:

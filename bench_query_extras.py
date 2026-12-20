@@ -115,6 +115,8 @@ def main():
         return worker(args.worker == "pure")
     if args.trials < 1 or (args.out and args.out.exists()):
         parser.error("Use a positive number of trials and a new output path")
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)  # Now, not after minutes of measuring.
     text = json.dumps(measure(args.trials), indent=2, allow_nan=False)
     if args.out:
         with args.out.open("x", encoding="utf-8", newline="\n") as out:
