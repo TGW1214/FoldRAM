@@ -1,7 +1,8 @@
 """Find a byte pattern in the original content of a FoldRAM file without restoring it.
 
 A page or block that is stored once is searched once, however often the file
-repeats it. The search decodes pages itself and leaves the reader's cache alone.
+repeats it. The search decodes pages itself and puts none of them in the reader's
+cache. A page that uses a shared dictionary loads it as any read would.
 """
 import argparse
 import json

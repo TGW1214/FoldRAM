@@ -3,7 +3,6 @@
 import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
-from itertools import islice
 from pathlib import Path
 from time import perf_counter_ns
 from tkinter import filedialog, messagebox, ttk
@@ -33,14 +32,22 @@ def figure(stats, key):
     return stats.get(key)
 
 
-def shown(number, grouping=","):
-    """Text for a number. A mean gets two decimals without passing through a float."""
+def shown(number, grouping=",", places=2):
+    """Text for a number. A mean is rounded half up, without passing through a float."""
     if number is None:
         return "—"
     if isinstance(number, Fraction):
-        cents = round(number * 100)
-        return f"{'-' if cents < 0 else ''}{abs(cents) // 100:{grouping}}.{abs(cents) % 100:02d}"
+        unit = 10 ** places
+        scaled = (2 * abs(number.numerator) * unit + number.denominator) // (2 * number.denominator)
+        sign = "-" if number < 0 and scaled else ""
+        return f"{sign}{scaled // unit:{grouping}}.{scaled % unit:0{places}d}"
     return f"{number:{grouping}}"
+
+
+def plain(number):
+    """Text for the clipboard: every digit of an integer, a mean to twelve decimals."""
+    text = shown(number, "", 12)
+    return text.rstrip("0").rstrip(".") if isinstance(number, Fraction) else text
 
 
 class Session:
@@ -80,7 +87,7 @@ class Session:
 
     def preview(self, where, limit):
         """The first rows that pass, and whether there are more. Later blocks are not decoded."""
-        rows = list(islice(self.table.rows(where), limit + 1))
+        rows = list(self.table.rows(where, limit + 1))
         return rows[:limit], len(rows) > limit
 
     def close(self):
@@ -108,9 +115,12 @@ class RowsWindow(tk.Toplevel):
         # Positions name the columns. A column may be called anything, also "#0".
         self.table = ttk.Treeview(frame, columns=[str(i) for i in range(len(columns))],
                                   show="headings", height=16, selectmode="browse")
+        # A table of many columns keeps their width and scrolls sideways instead of
+        # asking for a window wider than the screen.
+        self.geometry(f"{max(640, min(110 * len(columns) + 60, 1100))}x520")
         for i, name in enumerate(columns):
             self.table.heading(str(i), text=name, anchor="e")
-            self.table.column(str(i), anchor="e", width=110, stretch=True)
+            self.table.column(str(i), anchor="e", width=110, stretch=len(columns) <= 8)
         for row in rows:
             self.table.insert("", "end", values=[f"{value:,}" for value in row])
         down = ttk.Scrollbar(frame, orient="vertical", command=self.table.yview)
@@ -561,13 +571,13 @@ class QueryWindow(tk.Toplevel):
 
     def copy(self):
         if self.result_by is None:
-            text = "\n".join(f"{label}\t{shown(figure(self.result, key), '')}" for key, label in FIELDS
+            text = "\n".join(f"{label}\t{plain(figure(self.result, key))}" for key, label in FIELDS
                              if figure(self.result, key) is not None)
         else:
             with_dot = any("dot" in stats for stats in self.result.values())
             fields = [(key, label) for key, label in COLUMNS if key != "dot" or with_dot]
             lines = ["\t".join([self.result_by, *(label for _, label in fields)])]
-            lines += ["\t".join([str(key), *(shown(figure(stats, name), "") for name, _ in fields)])
+            lines += ["\t".join([str(key), *(plain(figure(stats, name)) for name, _ in fields)])
                       for key, stats in self.ordered()]
             text = "\n".join(lines)
         self.clipboard_clear()

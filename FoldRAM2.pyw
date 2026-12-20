@@ -36,6 +36,10 @@ def unused(path):
     return path
 
 
+class Searched(Exception):
+    """Raised inside a search to end it where an earlier pass has already looked."""
+
+
 class Cancelled(Exception):
     """Raised inside the worker when the user stops a long operation."""
 
@@ -183,10 +187,27 @@ class Reader:
     def find(self, pattern, after, progress=None):
         """Next place after `after` where the pattern begins. Starts over from the top once."""
         import foldfind
-        place = self.scan(lambda: foldfind.find(self.store, pattern, after + 1, progress=progress))
+        size, first = self.store.size, after + 1
+        report = progress or (lambda done, total: None)
+        # Work is counted from where the search began, then on from the top.
+        place = self.scan(lambda: foldfind.find(
+            self.store, pattern, first, progress=lambda done, total: report(max(done - first, 0), size)))
         wrapped = place < 0
         if wrapped:
-            place = self.scan(lambda: foldfind.find(self.store, pattern, 0, progress=progress))
+            # Progress is reported at the start of a page, when every match that begins
+            # more than a pattern length before it has been found. From `after` on the
+            # first pass has already looked.
+            enough = after + len(pattern)
+
+            def again(done, total):
+                if done >= enough:
+                    raise Searched
+                report(min(max(size - first, 0) + done, size), size)
+
+            try:
+                place = self.scan(lambda: foldfind.find(self.store, pattern, 0, progress=again))
+            except Searched:
+                place = -1
         if place < 0:
             return None, wrapped, None
         return place, wrapped, self.preview(place)
@@ -218,6 +239,7 @@ class Desktop:
         self.data, self.start, self.size = b"", 0, 0
         self.address = tk.StringVar(value="0")
         self.needle = tk.StringVar()
+        self.hex = tk.BooleanVar(value=False)
         self.path_text = tk.StringVar(value="ファイルを選んでください")
         self.status = tk.StringVar(value="保存形式を選んで作成するか、既存の .frx または .fram を開いてください。")
         self.limit = tk.StringVar(value="16")
@@ -297,6 +319,9 @@ class Desktop:
         self.search = ttk.Entry(tools, textvariable=self.needle, width=18, font=("Consolas", 11))
         self.search.pack(side="left", padx=(6, 4))
         self.search.bind("<Return>", lambda _: self.find_next())
+        self.as_hex = tk.Checkbutton(tools, text="16進", variable=self.hex, bg="white",
+                                     activebackground="white", fg=INK, font=(UI, 10))
+        self.as_hex.pack(side="left")
         self.button(tools, "次を探す", self.find_next)
         mode = ttk.Combobox(tools, textvariable=self.format, values=("16進数", "UTF-8"), state="readonly", width=8)
         mode.pack(side="right")
@@ -362,6 +387,7 @@ class Desktop:
             self.copy.configure(state="disabled")
         self.offset.configure(state="disabled" if self.busy or not self.path else "normal")
         self.search.configure(state="disabled" if self.busy or not self.path else "normal")
+        self.as_hex.configure(state="disabled" if self.busy or not self.path else "normal")
         if not self.start:
             self.previous.configure(state="disabled")
         if self.start + LENGTH >= self.size:
@@ -630,11 +656,13 @@ class Desktop:
             return
         text = self.needle.get()
         try:
-            pattern = bytes.fromhex(text[2:]) if text[:2].lower() == "0x" else text.encode("utf-8")
+            # Text is searched as typed, also when it begins with 0x. Bytes need the tick.
+            pattern = (bytes.fromhex(text[2:] if text[:2].lower() == "0x" else text) if self.hex.get()
+                       else text.encode("utf-8"))
             if not pattern:
                 raise ValueError
         except ValueError:
-            self.status.set("探す文字を入力してください。バイト列は 0x に続けて16進数で書きます（例：0x0d0a）。")
+            self.status.set("探す文字を入力してください。「16進」にチェックを入れると、0d 0a のようなバイト列を探せます。")
             self.search.focus_set()
             return
         self.run("検索中", self.reader.find, self.found, pattern, self.start,

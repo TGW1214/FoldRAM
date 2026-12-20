@@ -10,6 +10,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from decimal import Decimal
 from fractions import Fraction
@@ -193,6 +194,15 @@ class QueryTests(unittest.TestCase):
             for where in cases:
                 with self.subTest(where=where):
                     self.assertEqual(list(t.rows(where)), reference_rows(cols, rows, where))
+            # With a limit only that many rows are rebuilt, also across a block boundary.
+            for where in ([], [("store", "==", 4)], [("id", ">=", BLOCK_ROWS - 3)], [("id", "<", 0)]):
+                expected = reference_rows(cols, rows, where)
+                for limit in (0, 1, 2, 5, 500, len(expected), len(expected) + 1):
+                    with self.subTest(where=where, limit=limit):
+                        self.assertEqual(list(t.rows(where, limit)), expected[:limit])
+            for limit in (-1, 1.5, "3"):
+                with self.subTest(limit=limit), self.assertRaises(ValueError):
+                    t.rows([], limit)
             # A block without a matching row is never decoded.
             with patch.object(foldquery, "_expand", wraps=foldquery._expand) as expand:
                 self.assertEqual(len(list(t.rows(cases[2]))), 9)
@@ -233,6 +243,12 @@ class QueryTests(unittest.TestCase):
                 t.export(self.out, where)
                 with self.subTest(where=where):
                     self.assertEqual(self.out.read_bytes(), expected.getvalue().encode("utf-8"))
+            # Rows asked for after the table is closed are refused, not a failure deep inside.
+            pending = t.rows()
+            next(pending)
+        with self.assertRaisesRegex(ValueError, "Closed"):
+            for _ in range(BLOCK_ROWS + 5):
+                next(pending)
         build_rows(self.frq.with_name("one.frq"), ("only",), [(i % 3 - 1,) for i in range(1000)])
         with Table(self.frq.with_name("one.frq")) as t:
             self.out.unlink()
@@ -256,14 +272,27 @@ class QueryTests(unittest.TestCase):
                  [("id", "not in", frozenset(range(0, BLOCK_ROWS + 1027, 2)))],
                  [("id", "in", frozenset(range(1, BLOCK_ROWS + 1027, 3))), ("units", "!=", 0)],
                  [("price", "in", set(range(-341, 700)) - {5, 6, 699}), ("id", "not in", range(40))],
-                 [("price", "not in", list(range(-341, 690)) + [10**15, LOW])]]
+                 [("price", "not in", list(range(-341, 690)) + [10**15, LOW])],
+                 # A range is never walked: these would not finish otherwise.
+                 [("id", "in", range(10**12))], [("id", "not in", range(5, 10**15, 3))],
+                 [("price", "in", range(10**12, -10**12, -2)), ("units", "in", range(1, 3))],
+                 [("store", "in", range(-10**18, 10**18))], [("id", "in", range(7, 7))]]
         self.assertGreater(1027, foldquery.MANY)
+        started = time.perf_counter()
         for engine in (foldquery.native, None):
             with patch.object(foldquery, "native", engine), Table(self.frq) as t:
                 for where in cases:
                     with self.subTest(native=bool(engine), where=where):
                         self.check(t, rows, "price", where, "units")
                         self.check_groups(t, rows, "store", "price", where, "units")
+        self.assertLess(time.perf_counter() - started, 60)
+        # A long list is sorted once and then looked up per block, not walked per block.
+        many = frozenset(range(0, 3_000_000, 3))
+        with Table(self.frq) as t:
+            started = time.perf_counter()
+            for _ in range(20):
+                self.assertEqual(t.query("id", where=[("id", "in", many)])["count"], len(range(0, BLOCK_ROWS + 1027, 3)))
+            self.assertLess(time.perf_counter() - started, 30)
 
     def test_quantile_and_filtered_export_cli(self):
         columns = ("store", "price")

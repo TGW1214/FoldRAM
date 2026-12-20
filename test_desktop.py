@@ -151,8 +151,9 @@ class ReaderWindowTests(WindowCase):
                 self.settle()
                 self.assertEqual(app.start, first)
                 self.assertIn("唯一", app.status.get())
-                # Bytes are written in hexadecimal. Every line of the sample ends 64 bytes after the last.
-                app.needle.set("0x0A")
+                # With the tick the box holds bytes. Every line of the sample ends 64 bytes after the last.
+                app.needle.set("0A")
+                app.hex.set(True)
                 app.find_next()
                 self.settle()
                 self.assertEqual((app.start, app.data[:1]), (100 * 64 + 63, b"\n"))
@@ -166,16 +167,69 @@ class ReaderWindowTests(WindowCase):
                 self.settle()
                 self.assertEqual(app.start, 63)
                 self.assertIn("先頭から", app.status.get())
-                app.needle.set("no such text anywhere")
+                for text in ("", "zz", "0x", "0d 0"):
+                    app.needle.set(text)
+                    app.find_next()
+                    self.assertFalse(app.busy)
+                    self.assertIn("16進", app.status.get())
+                app.needle.set("0x0d 0a")
+                app.find_next()
+                self.settle()
+                self.assertIn("見つかりませんでした", app.status.get())
+                # Without the tick the same characters are text, also when they begin with 0x.
+                app.hex.set(False)
+                app.needle.set("0x0A")
                 app.find_next()
                 self.settle()
                 self.assertEqual(app.start, 63)
                 self.assertIn("見つかりませんでした", app.status.get())
-                for text in ("", "0xzz", "0x"):
-                    app.needle.set(text)
-                    app.find_next()
-                    self.assertFalse(app.busy)
-                    self.assertIn("0x", app.status.get())
+        # A search that finds nothing looks at the file once, not twice, and its progress only grows.
+        steps = []
+        report = self.module.Meter.__call__
+
+        def spy(meter, done, total):
+            steps.append((done, total))
+            return report(meter, done, total)
+
+        import foldfast
+        app.open(HERE / "example.frx")
+        self.settle()
+        app.read(5 * MIB)
+        self.settle()
+        app.needle.set("no such text anywhere")
+        with patch.object(self.module.Meter, "__call__", spy), \
+                patch.object(foldfast.Image, "_decode", autospec=True, side_effect=foldfast.Image._decode) as decode:
+            app.find_next()
+            self.settle()
+        self.assertIn("見つかりませんでした", app.status.get())
+        self.assertEqual(app.start, 5 * MIB)
+        self.assertLess(decode.call_count, 4096 + 2 * 256 + 16)
+        self.assertEqual(steps, sorted(steps))
+        self.assertEqual({total for _, total in steps}, {16 * MIB})
+        self.assertLessEqual(steps[0][0], MIB)
+        self.assertGreaterEqual(steps[-1][0], 15 * MIB)
+        self.assertEqual(self.dialogs, [])
+
+    def test_text_that_begins_with_0x_is_searched_as_text(self):
+        import foldfast
+        app = self.app
+        source = self.folder / "log.txt"
+        source.write_bytes(b"line one\r\nerror 0x80070005 here\r\n" + b"padding " * 2000 + b"0d0a end")
+        foldfast.build(source, self.folder / "log.txt.frx")
+        app.open(self.folder / "log.txt.frx")
+        self.settle()
+        app.needle.set("0x80070005")
+        app.find_next()
+        self.settle()
+        self.assertEqual((app.start, app.data[:10]), (16, b"0x80070005"))
+        app.needle.set("0d0a")
+        app.find_next()
+        self.settle()
+        self.assertEqual(app.data[:8], b"0d0a end")
+        app.hex.set(True)
+        app.find_next()
+        self.settle()
+        self.assertEqual((app.start, app.data[:2]), (8, b"\r\n"))
         self.assertEqual(self.dialogs, [])
 
     def test_create_verify_and_export_report_progress(self):
@@ -328,8 +382,11 @@ class QueryWindowTests(WindowCase):
         self.assertEqual(copied[0].split("\t")[0], "store")
         count, total, low, high, dot = expected[8].values()
         self.assertEqual(copied[0].split("\t")[1:], ["該当行数", "合計", "平均", "最小値", "最大値", "積和"])
-        self.assertEqual(copied[1].split("\t"),
-                         ["8", str(count), str(total), f"{mean:.2f}", str(low), str(high), str(dot)])
+        # The clipboard gets the mean to twelve decimals, rounded half up, not the two shown.
+        scaled = (2 * total * 10**12 + count) // (2 * count)
+        exact = f"{scaled // 10**12}.{scaled % 10**12:012d}".rstrip("0").rstrip(".")
+        self.assertEqual(copied[1].split("\t"), ["8", str(count), str(total), exact, str(low), str(high), str(dot)])
+        self.assertTrue(exact.startswith(f"{mean:.6f}"[:-1]))
         self.assertEqual(len(copied), 57)
         # A heading sorts by its column, largest first. A second click reverses the order.
         largest = max(expected, key=lambda key: expected[key]["sum"])
@@ -417,11 +474,47 @@ class QueryWindowTests(WindowCase):
         self.assertEqual([self.ui.shown(Fraction(-7, 2)), self.ui.shown(Fraction(1, 3)),
                           self.ui.shown(Fraction(1234567), ""), self.ui.shown(None), self.ui.shown(-1234)],
                          ["-3.50", "0.33", "1234567.00", "—", "-1,234"])
+        # Halves round away from zero, and a value that rounds to zero has no sign.
+        self.assertEqual([self.ui.shown(Fraction(value, 200)) for value in (1, 5, -1, -5)] + [self.ui.shown(Fraction(-1, 1000))],
+                         ["0.01", "0.03", "-0.01", "-0.03", "0.00"])
+        self.assertEqual([self.ui.plain(Fraction(4, 3000)), self.ui.plain(Fraction(6, 2)), self.ui.plain(Fraction(-7, 2)),
+                          self.ui.plain(100), self.ui.plain(-12000)],
+                         ["0.001333333333", "3", "-3.5", "100", "-12000"])
+        with patch.object(window, "clipboard_clear"), patch.object(window, "clipboard_append") as paste:
+            window.copy()
+        copied = dict(line.split("\t") for line in paste.call_args.args[0].splitlines())
+        self.assertEqual(copied["平均"], self.ui.plain(Fraction(sum(prices), len(prices))))
+        self.assertNotEqual(copied["平均"], window.values["mean"].get())
         # Text that is not a number stops before any work starts.
         value.set("1, x")
         window.calculate()
         self.assertFalse(window.busy)
         self.assertIn("整数", window.status.get())
+        self.assertEqual(self.dialogs, [])
+
+    def test_rows_of_a_wide_table_scroll_instead_of_widening_the_window(self):
+        from foldquery import build_rows
+        path = self.folder / "wide.frq"
+        columns = tuple(f"#{i}" for i in range(40))
+        rows = [tuple(i * 40 + j for j in range(40)) for i in range(700)]
+        build_rows(path, columns, rows)
+        window = self.open(path)
+        window.preview()
+        self.pump(lambda: window.busy)
+        listing = window.rows_window
+        listing.withdraw()
+        listing.update_idletasks()
+        self.assertLessEqual(int(listing.geometry().split("x")[0]), 1100)
+        self.assertEqual(len(listing.table.get_children()), self.ui.PREVIEW)
+        self.assertEqual(listing.table.heading("39", "text"), "#39")
+        self.assertEqual(listing.table.item(listing.table.get_children()[499], "values")[39], f"{499 * 40 + 39:,}")
+        self.assertFalse(listing.table.column("0", "stretch"))
+        # A second look replaces the first window, and closing the query window closes it too.
+        window.preview()
+        self.pump(lambda: window.busy)
+        self.assertFalse(listing.winfo_exists())
+        self.assertTrue(window.rows_window.winfo_exists())
+        window.rows_window.withdraw()
         self.assertEqual(self.dialogs, [])
 
     def test_too_many_groups_is_explained(self):

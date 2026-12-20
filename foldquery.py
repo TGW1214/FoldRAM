@@ -294,14 +294,21 @@ def _filters(fields, conditions):
     for index, op, value in conditions:
         base, bits, offset = fields[index]
         if op in (IN, OUT):
-            # Keep the listed values that a row of this block can have, in offset space.
-            keys = sorted({v - base for v in value if 0 <= v - base < (1 << bits)})
-            none, every = not keys, len(keys) == 1 << bits
+            # The listed values are sorted, so those a row of this block can have are
+            # found by bisection. A long list or a range is never walked per block.
+            values, members = value
+            first, last = bisect_left(values, base), bisect_left(values, base + (1 << bits))
+            none, every = first == last, last - first == 1 << bits
             if none if op == IN else every:
                 return None     # No row of the block can pass.
-            if not (every if op == IN else none):   # Otherwise every row passes.
-                plan.append((offset, bits, op, keys) if len(keys) > 1 else
-                            (offset, bits, EQ if op == IN else NE, keys[0]))
+            if every if op == IN else none:
+                continue        # Every row passes.
+            if last - first == 1:
+                plan.append((offset, bits, EQ if op == IN else NE, values[first] - base))
+            elif last - first <= MANY:
+                plan.append((offset, bits, op, [v - base for v in values[first:last]]))
+            else:
+                plan.append((offset, bits, op, (base, members)))
             continue
         key = value - base
         if op in (EQ, NE):
@@ -360,9 +367,9 @@ def _compare(planes, key, op, full):
     return less if op == LT else full ^ less
 
 
-def _listed(values, keys):
-    """Rows whose value is one of many keys: one set lookup per row of the rebuilt column."""
-    chosen = bytes(map(frozenset(keys).__contains__, values))
+def _listed(values, members):
+    """Rows whose value is one of many: one lookup per row of the rebuilt column."""
+    chosen = bytes(map(members.__contains__, values))
     return int(chosen[::-1].translate(SHOW), 2)
 
 
@@ -370,9 +377,9 @@ def _select(planes, n, plan):
     """Rows of one block that pass every filter, as one bit per row."""
     mask = full = (1 << n) - 1
     for offset, bits, op, key in plan:
-        if op >= IN and len(key) > MANY:
+        if op >= IN and type(key) is tuple:
             # Walking the planes costs time per listed value, rebuilding the column does not.
-            found = _listed(planes.values(offset, bits), key)
+            found = _listed(planes.values(offset, bits, key[0]), key[1])
             mask &= found if op == IN else found ^ full
         else:
             mask &= _compare(planes(offset, bits), key, op, full)
@@ -609,18 +616,24 @@ class Table:
                     self._held -= decoded.popitem(last=False)[1][1]
             return found
 
-        # One column of the block as offset values, for the tests that need rows.
-        planes.values = lambda offset, bits: _expand(data, n, Field(0, bits, offset))
+        # One column of the block as its values, for the tests that need rows.
+        planes.values = lambda offset, bits, base: _expand(data, n, Field(base, bits, offset))
         return planes
 
     def _conditions(self, where):
         conditions = []
         for name, op, value in where:
             if op in ("in", "not in"):
-                if (not isinstance(value, (list, tuple, set, frozenset, range))
-                        or any(type(v) is not int for v in value)):
+                if isinstance(value, range):
+                    # Kept as it is. A range answers "is it listed" without holding its values.
+                    values = members = value if value.step > 0 else value[::-1]
+                elif (isinstance(value, (list, tuple, set, frozenset))
+                        and all(type(v) is int for v in value)):
+                    members = frozenset(value)
+                    values = sorted(members)
+                else:
                     raise ValueError("Expected a list of integers after in or not in")
-                conditions.append((self._column(name), IN if op == "in" else OUT, frozenset(value)))
+                conditions.append((self._column(name), IN if op == "in" else OUT, (values, members)))
             elif op not in OPS or type(value) is not int:
                 raise ValueError("Expected ==, !=, <, <=, > or >= and an integer, "
                                  "or in or not in and a list of integers")
@@ -773,19 +786,24 @@ class Table:
             answers.append(low)
         return answers[0] if single else answers
 
-    def rows(self, where=()):
+    def rows(self, where=(), limit=None):
         """Reconstruct integer tuples in original order, one block at a time.
 
         With filters only the rows that pass are returned, and a block without
-        such a row is not decoded. A bad filter is refused here, not at the first row.
+        such a row is not decoded. With a limit only that many rows are rebuilt.
+        A bad filter is refused here, not at the first row.
         """
         if self._data is None:
             raise ValueError("Closed FRQ")
-        return self._rows(self._conditions(where))
+        if limit is not None and (type(limit) is not int or limit < 0):
+            raise ValueError("Expected a nonnegative limit")
+        return self._rows(self._conditions(where), limit)
 
     def _chosen(self, conditions):
         """Yield (rows, fields, selector) for every block that has a row passing the filters."""
         for n, fields in self._blocks:
+            if self._data is None:
+                raise ValueError("Closed FRQ")
             chosen = None
             if conditions:
                 plan = _filters(fields, conditions)
@@ -798,8 +816,22 @@ class Table:
                     chosen = f"{mask:0{n}b}"[::-1].encode().translate(PICK)
             yield n, fields, chosen
 
-    def _rows(self, conditions):
+    def _rows(self, conditions, limit=None):
         for n, fields, chosen in self._chosen(conditions):
+            if limit is not None:
+                count = n if chosen is None else n - chosen.count(0)
+                if count > limit:
+                    # Keep the selector up to the last wanted row, so the rest is never rebuilt.
+                    end = limit
+                    if chosen is not None:
+                        end = 0
+                        for _ in range(limit):
+                            end = chosen.index(1, end) + 1
+                    chosen = (b"\1" * end if chosen is None else chosen[:end]) + bytes(n - end)
+                    count = limit
+                limit -= count
+                if not count:
+                    return
             yield from zip(*(_expand(self._data, n, col, chosen) for col in fields))
 
     def export(self, target, where=()):
