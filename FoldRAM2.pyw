@@ -36,6 +36,38 @@ def unused(path):
     return path
 
 
+class Searched(Exception):
+    """Raised inside a search to end it where an earlier pass has already looked."""
+
+
+class Cancelled(Exception):
+    """Raised inside the worker when the user stops a long operation."""
+
+
+NO_PARTIAL = "作りかけのファイルは残していません。"
+
+
+class Meter:
+    """Progress of one long operation. The worker reports, the window reads and may stop it."""
+
+    def __init__(self, note=""):
+        self.done = self.total = 0
+        self.stop = False
+        self.note = note
+        self.started = perf_counter_ns()
+
+    def __call__(self, done, total):
+        if self.stop:
+            raise Cancelled("処理を中止しました。" + self.note)
+        self.done, self.total = done, total
+
+    def summary(self):
+        seconds = max((perf_counter_ns() - self.started) / 1e9, 1e-9)
+        share = self.done / self.total if self.total else 0
+        return share, (f"{share:.0%}   ·   {amount(self.done)} / {amount(self.total)}"
+                       f"   ·   {self.done / MIB / seconds:,.0f} MiB/秒")
+
+
 def archive_type(path, low_memory=False):
     if path.suffix.lower() == ".frx":
         from foldfast import Image
@@ -93,7 +125,7 @@ class Reader:
     store = None
     server = None
 
-    def open(self, path, budget, source=None, block_kib=0, low_memory=False):
+    def open(self, path, budget, source=None, block_kib=0, low_memory=False, progress=None):
         if sys.version_info < (3, 14):
             raise RuntimeError("Python 3.14 以降で起動してください。")
         archive = archive_type(path, low_memory)
@@ -102,10 +134,10 @@ class Reader:
             start = perf_counter_ns()
             if block_kib:
                 from foldram import create
-                create(source, unused(path), block_size=block_kib * 1024)
+                create(source, unused(path), block_size=block_kib * 1024, progress=progress)
             else:
                 from foldfast import build
-                build(source, unused(path))
+                build(source, unused(path), progress=progress)
             built_ms = (perf_counter_ns() - start) / 1e6
         new = archive(path, cache_bytes=budget)
         try:
@@ -152,12 +184,40 @@ class Reader:
         finally:
             self.scanned += self.store.stats()["disk_reads"] - before
 
-    def verify(self):
-        digest = self.scan(self.store.verify)
+    def find(self, pattern, after, progress=None):
+        """Next place after `after` where the pattern begins. Starts over from the top once."""
+        import foldfind
+        size, first = self.store.size, after + 1
+        report = progress or (lambda done, total: None)
+        # Work is counted from where the search began, then on from the top.
+        place = self.scan(lambda: foldfind.find(
+            self.store, pattern, first, progress=lambda done, total: report(max(done - first, 0), size)))
+        wrapped = place < 0
+        if wrapped:
+            # Progress is reported at the start of a page, when every match that begins
+            # more than a pattern length before it has been found. From `after` on the
+            # first pass has already looked.
+            enough = after + len(pattern)
+
+            def again(done, total):
+                if done >= enough:
+                    raise Searched
+                report(min(max(size - first, 0) + done, size), size)
+
+            try:
+                place = self.scan(lambda: foldfind.find(self.store, pattern, 0, progress=again))
+            except Searched:
+                place = -1
+        if place < 0:
+            return None, wrapped, None
+        return place, wrapped, self.preview(place)
+
+    def verify(self, progress=None):
+        digest = self.scan(self.store.verify, progress)
         return f"検証済み    SHA-256   {digest}", self.stats()
 
-    def export(self, path):
-        self.scan(self.store.export, unused(path))
+    def export(self, path, progress=None):
+        self.scan(self.store.export, unused(path), progress)
         return f"復元先   {path}", self.stats()
 
     def close(self):
@@ -178,6 +238,8 @@ class Desktop:
         self.path, self.busy, self.closing = None, False, False
         self.data, self.start, self.size = b"", 0, 0
         self.address = tk.StringVar(value="0")
+        self.needle = tk.StringVar()
+        self.hex = tk.BooleanVar(value=False)
         self.path_text = tk.StringVar(value="ファイルを選んでください")
         self.status = tk.StringVar(value="保存形式を選んで作成するか、既存の .frx または .fram を開いてください。")
         self.limit = tk.StringVar(value="16")
@@ -222,7 +284,8 @@ class Desktop:
         bar = self.row(1)
         self.button(bar, "閉じる", lambda: self.run("閉じています", self.reader.close, self.closed), side="right")
         self.button(bar, "別名で復元…", self.export, side="right")
-        self.button(bar, "検証", lambda: self.run("検証中", self.reader.verify, self.report), side="right")
+        self.button(bar, "検証", lambda: self.run("検証中", self.reader.verify, self.report, track=True),
+                    side="right")
         self.button(bar, "速度比較", self.compare, side="right").configure(style="Go.TButton")
         self.kind = self.label(bar, "未選択", 10, ACCENT)
         self.kind.pack(side="left", padx=(0, 10))
@@ -252,6 +315,14 @@ class Desktop:
         self.button(tools, "読み出す", self.read).configure(style="Go.TButton")
         self.previous = self.button(tools, "前へ", lambda: self.read(max(0, self.start - LENGTH)))
         self.next = self.button(tools, "次へ", lambda: self.read(self.start + LENGTH))
+        self.label(tools, "検索", 10, INK).pack(side="left", padx=(16, 0))
+        self.search = ttk.Entry(tools, textvariable=self.needle, width=18, font=("Consolas", 11))
+        self.search.pack(side="left", padx=(6, 4))
+        self.search.bind("<Return>", lambda _: self.find_next())
+        self.as_hex = tk.Checkbutton(tools, text="16進", variable=self.hex, bg="white",
+                                     activebackground="white", fg=INK, font=(UI, 10))
+        self.as_hex.pack(side="left")
+        self.button(tools, "次を探す", self.find_next)
         mode = ttk.Combobox(tools, textvariable=self.format, values=("16進数", "UTF-8"), state="readonly", width=8)
         mode.pack(side="right")
         mode.bind("<<ComboboxSelected>>", lambda _: self.render())
@@ -275,9 +346,13 @@ class Desktop:
         self.local = ttk.Entry(transfer, textvariable=self.url, state="readonly", font=("Consolas", 10))
         self.hint = self.label(transfer, "配信中だけ、このPCの別アプリから読み出せます。")
         self.hint.pack(side="left", fill="x", expand=True)
-        self.progress = ttk.Progressbar(root, mode="indeterminate")
-        self.progress.grid(row=6, column=0, sticky="ew", padx=18)
-        self.progress.grid_remove()
+        self.working = tk.Frame(root, bg="white")
+        self.working.grid(row=6, column=0, sticky="ew", padx=18)
+        self.working.grid_remove()
+        self.meter = None
+        self.stopper = ttk.Button(self.working, text="中止", command=self.cancel)
+        self.progress = ttk.Progressbar(self.working, mode="indeterminate")
+        self.progress.pack(side="left", fill="x", expand=True)
         ttk.Entry(root, textvariable=self.status, state="readonly", font=(UI, 10)).grid(
             row=7, sticky="ew", padx=18, pady=(8, 14))
         self.enable()
@@ -311,28 +386,50 @@ class Desktop:
         if not self.url.get():
             self.copy.configure(state="disabled")
         self.offset.configure(state="disabled" if self.busy or not self.path else "normal")
+        self.search.configure(state="disabled" if self.busy or not self.path else "normal")
+        self.as_hex.configure(state="disabled" if self.busy or not self.path else "normal")
         if not self.start:
             self.previous.configure(state="disabled")
         if self.start + LENGTH >= self.size:
             self.next.configure(state="disabled")
 
-    def run(self, message, job, success, *args):
+    def run(self, message, job, success, *args, track=False):
+        """Run a job on the worker. A tracked job reports to a Meter and can be stopped.
+
+        Pass track=True, or the sentence to add when the user stops the job.
+        """
         if self.busy or self.closing:
             return
         self.busy = True
         self.enable()
         self.status.set(message + "…")
-        self.progress.grid()
-        self.progress.start(18)
-        future = self.pool.submit(job, *args)
+        meter = self.meter = Meter(track if isinstance(track, str) else "") if track else None
+        if meter:
+            self.progress.configure(mode="determinate", maximum=1, value=0)
+            self.stopper.configure(state="normal")
+            self.stopper.pack(side="right", padx=(8, 0))
+            future = self.pool.submit(job, *args, progress=meter)
+        else:
+            # start() moves the bar one unit per tick, so a range of 1 left by a
+            # tracked job would make it jump from end to end.
+            self.progress.configure(mode="indeterminate", maximum=100)
+            self.progress.start(18)
+            future = self.pool.submit(job, *args)
+        self.working.grid()
 
         def poll():
             if not future.done():
+                if meter and meter.total and not meter.stop:
+                    share, detail = meter.summary()
+                    self.progress.configure(value=share)
+                    self.status.set(f"{message}…   {detail}")
                 self.root.after(35, poll)
                 return
             self.progress.stop()
-            self.progress.grid_remove()
+            self.stopper.pack_forget()
+            self.working.grid_remove()
             self.busy = False
+            self.meter = None
             if self.closing:
                 self.close()
                 return
@@ -343,15 +440,29 @@ class Desktop:
                     self.limit.set(str(self.active_limit))
                     if self.path.suffix.lower() == ".frx":
                         self.low_memory.set(self.active_low)
-                self.status.set(f"処理に失敗しました。{exc}")
-                messagebox.showerror(TITLE, str(exc), parent=self.root)
+                if isinstance(exc, Cancelled):
+                    self.status.set(str(exc))
+                else:
+                    self.status.set(f"処理に失敗しました。{exc}")
+                    messagebox.showerror(TITLE, str(exc), parent=self.root)
             self.enable()
         self.root.after(35, poll)
+
+    def cancel(self):
+        if self.meter is not None and not self.meter.stop:
+            self.meter.stop = True
+            self.stopper.configure(state="disabled")
+            self.status.set("中止しています…")
 
     def close(self):
         self.closing = True
         if self.busy:
-            self.status.set("処理が終わり次第、終了します。")
+            if self.meter is not None:
+                # Nothing of an unfinished file is kept, so leaving need not wait for it.
+                self.cancel()
+                self.status.set("処理を中止して終了します。")
+            else:
+                self.status.set("処理が終わり次第、終了します。")
             return
         self.busy = True
         self.enable()
@@ -419,7 +530,7 @@ class Desktop:
         path = filedialog.asksaveasfilename(parent=self.root, title="復元するファイルの新しい名前",
             initialfile=Path(name).stem + ".restored" + Path(name).suffix, confirmoverwrite=False)
         if path:
-            self.run("復元中", self.reader.export, self.report, Path(path))
+            self.run("復元中", self.reader.export, self.report, Path(path), track=NO_PARTIAL)
 
     def open_queries(self, path=None):
         from foldquery_ui import QueryWindow
@@ -442,7 +553,8 @@ class Desktop:
             self.run("配信停止中", self.reader.stop, stopped)
             return
         self.run("作成中" if source else "読み込み中", self.reader.open, self.opened,
-                 path, int(self.limit.get()) * MIB, source, FORMATS[self.profile.get()], self.low_memory.get())
+                 path, int(self.limit.get()) * MIB, source, FORMATS[self.profile.get()], self.low_memory.get(),
+                 track=NO_PARTIAL if source else False)
 
     def compare(self):
         if not self.size:
@@ -537,6 +649,37 @@ class Desktop:
                 self.status.set("位置には整数を入力してください。16進数には 0x を付けます。")
                 return
         self.run("読み出し中", self.reader.preview, self.previewed, offset)
+
+    def find_next(self):
+        """Jump to the next place where the text in the search box occurs in the original bytes."""
+        if self.busy or not self.path:
+            return
+        text = self.needle.get()
+        try:
+            # Text is searched as typed, also when it begins with 0x. Bytes need the tick.
+            pattern = (bytes.fromhex(text[2:] if text[:2].lower() == "0x" else text) if self.hex.get()
+                       else text.encode("utf-8"))
+            if not pattern:
+                raise ValueError
+        except ValueError:
+            self.status.set("探す文字を入力してください。「16進」にチェックを入れると、0d 0a のようなバイト列を探せます。")
+            self.search.focus_set()
+            return
+        self.run("検索中", self.reader.find, self.found, pattern, self.start,
+                 track="表示中の位置は変わっていません。")
+
+    def found(self, result):
+        place, wrapped, preview = result
+        if place is None:
+            self.status.set("見つかりませんでした。ファイルは復元せずに調べました。")
+            return
+        only = wrapped and place == self.start
+        self.previewed(preview)
+        if only:
+            self.status.set("ほかには見つかりませんでした。表示中の位置が唯一の一致です。")
+        else:
+            again = "末尾まで見つからなかったので、先頭から探し直しました。" if wrapped else ""
+            self.status.set(f"位置 {place:,} で見つかりました。{again}もう一度押すと次を探します。")
 
     def previewed(self, result):
         self.start, self.data, stats = result

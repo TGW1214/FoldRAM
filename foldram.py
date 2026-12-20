@@ -6,6 +6,8 @@ import json
 import os
 import sqlite3
 import struct
+import sys
+import time
 import zlib
 from collections import OrderedDict
 from compression import zstd
@@ -104,7 +106,20 @@ def _intern(db, raw):
     return key
 
 
-def _build(chunks, target, block_size):
+def _steps(progress, total):
+    """Wrap progress(done, total) so that it runs about once per MiB of data."""
+    done = 0
+
+    def advance(count, last=False):
+        nonlocal done
+        before, done = done, done + count
+        if progress is not None and (last or not before or before >> 20 != done >> 20):
+            progress(done, max(total, done))
+
+    return advance
+
+
+def _build(chunks, target, block_size, progress=None, total=0):
     if not _block_size(block_size):
         raise ValueError("Use a power of two from 4096 to 1048576 for block_size")
     with _new(target) as path, closing(_connect(path, True)) as db:
@@ -112,19 +127,28 @@ def _build(chunks, target, block_size):
         db.executescript(SCHEMA)
         db.execute("BEGIN EXCLUSIVE")
         size = 0
+        advance = _steps(progress, total)
+        advance(0)
         for pos, block in enumerate(chunks):
             key = _intern(db, block)
             db.execute("INSERT INTO pages VALUES (?,?)", (pos, key))
             size += len(block)
+            advance(len(block))
         _, root = _layout(db, size, block_size)
         db.execute("INSERT INTO meta VALUES (?,?,?,?)", (VERSION, size, block_size, root))
         db.commit()
+        advance(0, True)
 
 
-def create(source, target, block_size=65536):
-    """Create a new store. The source file is never modified."""
+def create(source, target, block_size=65536, *, progress=None):
+    """Create a new store. The source file is never modified.
+
+    progress(done, total) is called about once per MiB of source. An exception
+    raised there stops the work and removes the partial target.
+    """
     with Path(source).open("rb") as f:
-        _build(iter(lambda: f.read(block_size), b""), target, block_size)
+        _build(iter(lambda: f.read(block_size), b""), target, block_size, progress,
+               os.fstat(f.fileno()).st_size)
 
 
 def import_fold(source, target, block_size=65536):
@@ -327,9 +351,11 @@ class Store(io.RawIOBase):
             self._failed = True
             raise
 
-    def _stream(self, out=None):
+    def _stream(self, out=None, progress=None):
         self._ready()
         digest = hashlib.sha256()
+        advance = _steps(progress, self.size)
+        advance(0)
         for pos, key in enumerate(self._ids):
             if pos in self._dirty:
                 raw = self._dirty[pos]
@@ -340,14 +366,17 @@ class Store(io.RawIOBase):
             digest.update(raw)
             if out is not None:
                 out.write(raw)
+            advance(len(raw))
+        advance(0, True)
         return digest.hexdigest()
 
-    def verify(self):
-        return self._stream()
+    def verify(self, progress=None):
+        """Check every block. progress(done, total) runs about once per MiB."""
+        return self._stream(None, progress)
 
-    def export(self, target):
+    def export(self, target, progress=None):
         with _new(target) as path, path.open("wb") as out:
-            return self._stream(out)
+            return self._stream(out, progress)
 
     def readable(self):
         return True
@@ -414,6 +443,26 @@ class Store(io.RawIOBase):
             super().close()
 
 
+def _meter(label):
+    """Return a progress callback that redraws one line on an interactive terminal."""
+    if not sys.stderr.isatty():
+        return None
+    started = shown = time.monotonic()
+
+    def show(done, total):
+        nonlocal shown
+        now = time.monotonic()
+        if done < total and now - shown < 0.2:
+            return
+        shown = now
+        speed = done / MIB / max(now - started, 1e-9)
+        print(f"\r{label}  {100 * done / total if total else 100:5.1f}%   "
+              f"{done / MIB:,.0f} / {total / MIB:,.0f} MiB   {speed:,.0f} MiB/s  ",
+              end="\n" if done >= total else "", file=sys.stderr, flush=True)
+
+    return show
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
@@ -434,15 +483,17 @@ def main():
             p.add_argument("--cache-mib", type=int, default=16)
     args = parser.parse_args()
     try:
-        if args.action in ("create", "import-fold"):
-            build = create if args.action == "create" else import_fold
-            build(args.source, args.target, args.block_kib * 1024)
+        if args.action == "create":
+            create(args.source, args.target, args.block_kib * 1024, progress=_meter("create"))
+            return
+        if args.action == "import-fold":
+            import_fold(args.source, args.target, args.block_kib * 1024)
             return
         with Store(args.source, args.cache_mib * MIB, writable=args.action == "edit") as s:
             if args.action == "verify":
-                print(s.verify())
+                print(s.verify(_meter("verify")))
             elif args.action == "export":
-                print(s.export(args.target))
+                print(s.export(args.target, _meter("export")))
             elif args.action == "read":
                 with _new(args.target) as path, path.open("wb") as out:
                     if args.length < 0 or args.offset < 0 or args.offset + args.length > s.size:
@@ -458,6 +509,8 @@ def main():
                         s.write(data)
             else:
                 print(json.dumps(s.stats(), indent=2))
+    except KeyboardInterrupt:
+        parser.exit(130, "\nStopped. Changes since the last commit were discarded.\n")
     except (OSError, ValueError, zstd.ZstdError, sqlite3.Error) as exc:
         parser.error(str(exc))
 

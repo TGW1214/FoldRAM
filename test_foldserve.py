@@ -7,7 +7,9 @@ import socket
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from foldram import create
@@ -100,6 +102,12 @@ class LocalFileTests(unittest.TestCase):
         self.assertIn("attachment", headers["Content-Disposition"])
         self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
         self.assertEqual(headers["Cache-Control"], "no-store")
+        # A browser may fetch the media from its own page, but must not run anything.
+        policy = [part.strip() for part in headers["Content-Security-Policy"].split(";")]
+        self.assertEqual(policy[0], "sandbox allow-same-origin")
+        self.assertIn("default-src 'none'", policy)
+        self.assertNotIn("allow-scripts", headers["Content-Security-Policy"])
+        self.assertEqual(headers["Cross-Origin-Resource-Policy"], "same-origin")
         self.assertNotIn("Access-Control-Allow-Origin", headers)
         self.assertEqual(fetch(url, path="/")[0], 404)
         self.assertEqual(fetch(url, path="/other/download.bin")[0], 404)
@@ -153,6 +161,89 @@ class LocalFileTests(unittest.TestCase):
             self.assertEqual(response.getheader("Content-Type"), "audio/wav")
             time.sleep(0.7)
             self.assertEqual(response.read(), payload)
+
+    def stalled(self, parts):
+        """Start a download and stop reading after the first byte."""
+        conn = socket.socket()
+        self.addCleanup(conn.close)
+        conn.settimeout(5)
+        conn.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        conn.connect((parts.hostname, parts.port))
+        conn.sendall(f"GET {parts.path} HTTP/1.0\r\nHost: {parts.netloc}\r\n\r\n".encode("ascii"))
+        self.assertEqual(conn.recv(1), b"H")
+        return conn
+
+    @staticmethod
+    def remainder(conn):
+        """Read what is left of a response. A dropped connection ends early."""
+        parts = [b"H"]
+        try:
+            while data := conn.recv(1 << 20):
+                parts.append(data)
+        except OSError:
+            pass
+        return b"".join(parts).partition(b"\r\n\r\n")[2]
+
+    def test_stalled_player_does_not_delay_another_connection(self):
+        payload = self.data[:65536] * 128
+        url = self.fixture("large.mp4.fram", payload).start()
+        first = self.stalled(urlsplit(url))
+        time.sleep(0.2)  # The server has filled the TCP send buffer and waits.
+        for span, start, stop in (("4194300-4194309", 4194300, 4194310), ("-70000", len(payload) - 70000, len(payload))):
+            began = time.monotonic()
+            code, _, body = fetch(url, headers={"Range": "bytes=" + span})
+            self.assertLess(time.monotonic() - began, 1)
+            self.assertEqual((code, body), (206, payload[start:stop]))
+        # The paused download kept its place and still delivers every byte.
+        self.assertEqual(self.remainder(first), payload)
+
+    def test_idle_connection_makes_room_when_all_slots_are_stalled(self):
+        import foldserve
+        payload = self.data[:65536] * 128
+        service = self.fixture("large.mp4.fram", payload)
+        url = service.start()
+        parts = urlsplit(url)
+        server = service._server
+        with patch.object(foldserve, "_IDLE", 0.05):
+            waiting = []
+            for _ in range(foldserve._CONNECTIONS):
+                waiting.append(self.stalled(parts))
+                time.sleep(0.07)
+            code, _, body = fetch(url, headers={"Range": "bytes=5-104"})
+            self.assertEqual((code, body), (206, payload[5:105]))
+            # The replaced download gives its thread back although nobody reads it.
+            # On Windows its socket only times out after being shut down.
+            deadline = time.monotonic() + 5
+            while len(server._workers) >= foldserve._CONNECTIONS and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(len(server._workers), foldserve._CONNECTIONS - 1)
+            self.assertEqual(fetch(url, method="HEAD")[0], 200)
+            # Exactly one download was given up. The others still deliver every byte.
+            bodies = [self.remainder(conn) for conn in waiting]
+            self.assertEqual(sum(body == payload for body in bodies), foldserve._CONNECTIONS - 1)
+            dropped, = (body for body in bodies if body != payload)
+            self.assertLess(len(dropped), len(payload))
+            self.assertTrue(payload.startswith(dropped))
+
+    def test_moving_connections_are_not_cut_by_a_burst(self):
+        import foldserve
+        for name in ("burst.mp4.fram", "burst.mp4.frx"):
+            url = self.fixture(name).start()
+
+            def client(seed, url=url):
+                rng = random.Random(seed)
+                for _ in range(10):
+                    start = rng.randrange(len(self.data))
+                    stop = min(len(self.data), start + rng.randrange(1, 300000))
+                    code, _, body = fetch(url, headers={"Range": f"bytes={start}-{stop - 1}"})
+                    if (code, body) != (206, self.data[start:stop]):
+                        return f"{code} for {start}-{stop} with {len(body)} bytes"
+
+            # More clients than slots. A transfer may only be cut after a long
+            # standstill, which a busy test machine must not be mistaken for.
+            with self.subTest(name=name), patch.object(foldserve, "_IDLE", 5.0), \
+                    ThreadPoolExecutor(12) as pool:
+                self.assertEqual(list(pool.map(client, range(12))), [None] * 12)
 
     def test_reject_plain_file(self):
         self.source.write_bytes(self.data)

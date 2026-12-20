@@ -220,6 +220,46 @@ class FoldRAMTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Store(self.path)
 
+    def test_progress_and_cancel(self):
+        data = random.Random(31).randbytes(3 * 1024**2 + 500)
+        n = len(data)
+        self.source.write_bytes(data)
+        calls = []
+        create(self.source, self.path, block_size=BLOCK, progress=lambda *step: calls.append(step))
+        self.assertEqual((calls[0], calls[-1]), ((0, n), (n, n)))
+        self.assertEqual(calls, sorted(calls))
+        self.assertIn(len(calls), range(5, 9))
+
+        class Stop(Exception):
+            pass
+
+        def cancel(done, total):
+            if done:
+                raise Stop
+
+        with Store(self.path, cache_bytes=0) as s:
+            for action in (s.verify, lambda report: s.export(self.out, report)):
+                calls.clear()
+                self.assertEqual(action(lambda *step: calls.append(step)), hashlib.sha256(data).hexdigest())
+                self.assertEqual((calls[0], calls[-1]), ((0, n), (n, n)))
+                self.assertEqual(calls, sorted(calls))
+            self.out.unlink()
+            with self.assertRaises(Stop):
+                s.export(self.out, cancel)
+            self.assertFalse(self.out.exists())
+            with self.assertRaises(Stop):
+                s.verify(cancel)
+            self.assertEqual(s.read_at(n - 3, 3), data[-3:])
+        self.path.unlink()
+        with self.assertRaises(Stop):
+            create(self.source, self.path, block_size=BLOCK, progress=cancel)
+        self.assertFalse(self.path.exists())
+        self.check_disk_after_rebuild(data)
+
+    def check_disk_after_rebuild(self, data):
+        create(self.source, self.path, block_size=BLOCK)
+        self.check_disk(data)
+
     def test_real_file_api_with_zipfile(self):
         self.build(b"")
         payload = "編集テスト\n".encode() * 20000

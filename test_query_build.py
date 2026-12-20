@@ -3,6 +3,7 @@ import random
 import struct
 import tempfile
 import unittest
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from unittest.mock import patch
 
@@ -84,6 +85,59 @@ class WriterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Row 65537"):
             fq.build_rows(self.target, ["x"], [(0,)]*fq.BLOCK_ROWS + [(True,)])
         self.assertFalse(self.target.exists())
+
+    def test_block_importer_matches_the_archived_row_by_row_importer(self):
+        # The standard-library path checks and converts a whole block at once.
+        # The writer kept for the upgrade benchmark still goes row by row, so
+        # for any table both must write the same bytes or raise the same message.
+        path = Path(__file__).resolve().parent / "benchmarks" / "baseline" / "foldquery_pre.py"
+        spec = spec_from_file_location("foldquery_pre", path)
+        archived = module_from_spec(spec)
+        spec.loader.exec_module(archived)
+        rng = random.Random(20261219)
+        good = ["0", "7", "-3", "+12", "000", " 5", "9 ", "\t-8\t", "\u30004", str(fq.HIGH), str(fq.LOW),
+                '"1"', '" 2 "', '"\n3\n"', '"4\r\n"', '"\r5"', '"-6\n\n"']
+        # The last two make csv.reader itself fail, at that record or at the end of
+        # the file. A bad cell in an earlier record must still be reported first.
+        bad = ["", " ", "x", "1.5", "1_0", "\uff11", "0x1", "+", "1 2", '"a\nb"', '"1\n_"', "1\x00", '""',
+               "+-1", str(fq.HIGH + 1), str(fq.LOW - 1), "9" * 40, '"1"2', '"7']
+        source, other = self.root / "table.csv", self.root / "archived.frq"
+
+        def outcome(module, target):
+            try:
+                module.build(source, target)
+            except ValueError as exc:
+                self.assertFalse(target.exists())
+                return str(exc)
+            data = target.read_bytes()
+            target.unlink()
+            return data
+
+        results = {bytes: 0, str: 0}
+        for number in range(160):  # Every successful build ends in a disk sync.
+            width = rng.choice((1, 2, 3, 5))
+            lines = [",".join(f"c{i}" for i in range(width)) + "\n"]
+            spoiled = rng.random() < .5
+            for _ in range(rng.choice((0, 1, 6, 7, 8, 14, 15, 30))):
+                cells = [rng.choice(good) for _ in range(width)]
+                if spoiled and rng.random() < .12:
+                    change = rng.random()
+                    if change < .5:
+                        cells[rng.randrange(width)] = rng.choice(bad)
+                    elif change < .75:
+                        cells.append("1")
+                    else:
+                        cells = cells[:-1]
+                lines.append(",".join(cells) + rng.choice(("\n", "\r\n")))
+            source.write_text("".join(lines), encoding="utf-8", newline="")
+            rows = rng.choice((3, 7, fq.BLOCK_ROWS))
+            with patch.object(fq, "packer", None), patch.object(fq, "BLOCK_ROWS", rows), \
+                    patch.object(archived, "BLOCK_ROWS", rows):
+                expected = outcome(archived, other)
+                actual = outcome(fq, self.target)
+            self.assertEqual(actual, expected, f"table {number}")
+            results[type(expected)] += 1
+        self.assertGreater(min(results.values()), 30)
 
     @unittest.skipUnless(fq.packer, "Optional FRQ packer is unavailable")
     def test_native_dimensions_checked(self):

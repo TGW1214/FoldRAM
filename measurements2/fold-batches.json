@@ -1,0 +1,177 @@
+{
+  "date": "2026-12-20",
+  "python": "3.14.6",
+  "os": "Windows-11-10.0.26300-SP0",
+  "processor": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+  "logical_processors": 28,
+  "trials": 3,
+  "before": "63265b1",
+  "measured_sha256": {
+    "fold.py": "3aa13662b7e59ee5cc534a1cf449a32f48fc60eb5214d94a79f44a5a70c8ae4b"
+  },
+  "source_bytes": 16777216,
+  "fold_bytes": 4690300,
+  "pages": 190,
+  "methodology": [
+    "Fresh process per sample, alternating the two revisions. OS caches retained. Packing is not timed.",
+    "Each sample opens the archive with the given cache budget and restores it to a new file.",
+    "The SHA-256 of every restored file must equal the source. page_decodes counts decoded dictionary pages.",
+    "A budget of 0 keeps the minimum of eight pages. 64 MiB holds every page, so no batching happens there."
+  ],
+  "cases": {
+    "before": {
+      "0 MiB": {
+        "restore_ms": 29200.915,
+        "page_decodes": 203834,
+        "cache_pages": 8,
+        "samples": [
+          {
+            "restore_ms": 28281.757,
+            "pages": 190,
+            "cache_pages": 8,
+            "page_decodes": 203834
+          },
+          {
+            "restore_ms": 31401.175,
+            "pages": 190,
+            "cache_pages": 8,
+            "page_decodes": 203834
+          },
+          {
+            "restore_ms": 29200.915,
+            "pages": 190,
+            "cache_pages": 8,
+            "page_decodes": 203834
+          }
+        ]
+      },
+      "4 MiB": {
+        "restore_ms": 9819.698,
+        "page_decodes": 63726,
+        "cache_pages": 64,
+        "samples": [
+          {
+            "restore_ms": 9582.498,
+            "pages": 190,
+            "cache_pages": 64,
+            "page_decodes": 63726
+          },
+          {
+            "restore_ms": 9913.865,
+            "pages": 190,
+            "cache_pages": 64,
+            "page_decodes": 63726
+          },
+          {
+            "restore_ms": 9819.698,
+            "pages": 190,
+            "cache_pages": 64,
+            "page_decodes": 63726
+          }
+        ]
+      }
+    },
+    "after": {
+      "0 MiB": {
+        "restore_ms": 1241.518,
+        "page_decodes": 5453,
+        "cache_pages": 8,
+        "samples": [
+          {
+            "restore_ms": 1246.988,
+            "pages": 190,
+            "cache_pages": 8,
+            "page_decodes": 5453
+          },
+          {
+            "restore_ms": 1241.518,
+            "pages": 190,
+            "cache_pages": 8,
+            "page_decodes": 5453
+          },
+          {
+            "restore_ms": 1174.313,
+            "pages": 190,
+            "cache_pages": 8,
+            "page_decodes": 5453
+          }
+        ]
+      },
+      "1 MiB": {
+        "restore_ms": 1244.982,
+        "page_decodes": 5453,
+        "cache_pages": 16,
+        "samples": [
+          {
+            "restore_ms": 1657.199,
+            "pages": 190,
+            "cache_pages": 16,
+            "page_decodes": 5453
+          },
+          {
+            "restore_ms": 1244.982,
+            "pages": 190,
+            "cache_pages": 16,
+            "page_decodes": 5453
+          },
+          {
+            "restore_ms": 1238.319,
+            "pages": 190,
+            "cache_pages": 16,
+            "page_decodes": 5453
+          }
+        ]
+      },
+      "4 MiB": {
+        "restore_ms": 1045.421,
+        "page_decodes": 2808,
+        "cache_pages": 64,
+        "samples": [
+          {
+            "restore_ms": 1173.229,
+            "pages": 190,
+            "cache_pages": 64,
+            "page_decodes": 2808
+          },
+          {
+            "restore_ms": 1045.421,
+            "pages": 190,
+            "cache_pages": 64,
+            "page_decodes": 2808
+          },
+          {
+            "restore_ms": 943.729,
+            "pages": 190,
+            "cache_pages": 64,
+            "page_decodes": 2808
+          }
+        ]
+      },
+      "64 MiB": {
+        "restore_ms": 721.362,
+        "page_decodes": 190,
+        "cache_pages": 190,
+        "samples": [
+          {
+            "restore_ms": 739.55,
+            "pages": 190,
+            "cache_pages": 190,
+            "page_decodes": 190
+          },
+          {
+            "restore_ms": 703.43,
+            "pages": 190,
+            "cache_pages": 190,
+            "page_decodes": 190
+          },
+          {
+            "restore_ms": 721.362,
+            "pages": 190,
+            "cache_pages": 190,
+            "page_decodes": 190
+          }
+        ]
+      }
+    }
+  }
+}
