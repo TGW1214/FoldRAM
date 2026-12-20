@@ -3,6 +3,7 @@
 import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
+from itertools import islice
 from pathlib import Path
 from time import perf_counter_ns
 from tkinter import filedialog, messagebox, ttk
@@ -22,6 +23,7 @@ FIELDS = (("count", "該当行数"), ("sum", "合計"), ("mean", "平均"), ("mi
           ("median", "中央値"), ("max", "最大値"), ("dot", "積和"))
 COLUMNS = tuple(field for field in FIELDS if field[0] != "median")   # The table has no median per value.
 OPERATORS = ("==", "!=", ">", ">=", "<", "<=", "in", "not in")
+PREVIEW = 500   # rows shown by "行を見る…"
 
 
 def figure(stats, key):
@@ -76,10 +78,53 @@ class Session:
         self.table.export(path, where)
         return path
 
+    def preview(self, where, limit):
+        """The first rows that pass, and whether there are more. Later blocks are not decoded."""
+        rows = list(islice(self.table.rows(where), limit + 1))
+        return rows[:limit], len(rows) > limit
+
     def close(self):
         if self.table is not None:
             self.table.close()
             self.table = None
+
+
+class RowsWindow(tk.Toplevel):
+    """A look at the first rows that pass the filters, before exporting them."""
+
+    def __init__(self, parent, title, columns, rows, more):
+        super().__init__(parent)
+        self.title(title)
+        self.configure(bg="white")
+        self.columns, self.rows = columns, rows
+        note = f"条件に合う行を先頭から {len(rows):,} 行表示しています。" + (
+            "続きは「条件に合う行を CSV に書き出す…」で取り出せます。" if more else "条件に合う行はこれで全部です。")
+        tk.Label(self, text=note, anchor="w", bg="white", fg=MUTED, font=(UI, 10)).pack(
+            fill="x", padx=16, pady=(12, 6))
+        frame = tk.Frame(self, bg="white")
+        frame.pack(fill="both", expand=True, padx=16)
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(0, weight=1)
+        # Positions name the columns. A column may be called anything, also "#0".
+        self.table = ttk.Treeview(frame, columns=[str(i) for i in range(len(columns))],
+                                  show="headings", height=16, selectmode="browse")
+        for i, name in enumerate(columns):
+            self.table.heading(str(i), text=name, anchor="e")
+            self.table.column(str(i), anchor="e", width=110, stretch=True)
+        for row in rows:
+            self.table.insert("", "end", values=[f"{value:,}" for value in row])
+        down = ttk.Scrollbar(frame, orient="vertical", command=self.table.yview)
+        across = ttk.Scrollbar(frame, orient="horizontal", command=self.table.xview)
+        self.table.configure(yscrollcommand=down.set, xscrollcommand=across.set)
+        self.table.grid(row=0, column=0, sticky="nsew")
+        down.grid(row=0, column=1, sticky="ns")
+        across.grid(row=1, column=0, sticky="ew")
+        ttk.Button(self, text="表示中の行をコピー", command=self.copy).pack(fill="x", padx=16, pady=12)
+
+    def copy(self):
+        lines = ["\t".join(self.columns), *("\t".join(map(str, row)) for row in self.rows)]
+        self.clipboard_clear()
+        self.clipboard_append("\n".join(lines))
 
 
 class QueryWindow(tk.Toplevel):
@@ -90,7 +135,7 @@ class QueryWindow(tk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.session = Session()
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="FRQ")
-        self.path = self.result = self.result_by = None
+        self.path = self.result = self.result_by = self.rows_window = None
         self.busy = self.closing = False
         self.order = ("key", False)     # column the table is sorted by, and whether largest first
         self.status = tk.StringVar(self, "FRQ を開くか、見出し付きの整数 CSV から作成してください。")
@@ -190,8 +235,10 @@ class QueryWindow(tk.Toplevel):
         self.reset_btn.grid(row=7, column=0, sticky="w", pady=(18, 0))
         self.run_btn = ttk.Button(form, text="圧縮したまま集計", command=self.calculate, style="Go.TButton")
         self.run_btn.grid(row=7, column=1, sticky="ew", padx=(12, 0), pady=(18, 0))
+        self.peek_btn = ttk.Button(form, text="行を見る…", command=self.preview)
+        self.peek_btn.grid(row=8, column=0, sticky="ew", pady=(8, 0))
         self.pick_btn = ttk.Button(form, text="条件に合う行を CSV に書き出す…", command=self.export_selected)
-        self.pick_btn.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        self.pick_btn.grid(row=8, column=1, sticky="ew", padx=(12, 0), pady=(8, 0))
 
         result = tk.Frame(body, bg=TINT, padx=16, pady=12)
         result.pack(side="left", fill="both", expand=True)
@@ -255,7 +302,7 @@ class QueryWindow(tk.Toplevel):
         if not self.samples:
             self.sample_btn.configure(state="disabled")
         for widget in (*self.checks, self.group_check, self.export_btn, self.run_btn, self.reset_btn,
-                       self.pick_btn, self.median_check):
+                       self.pick_btn, self.peek_btn, self.median_check):
             widget.configure(state="normal" if loaded else "disabled")
         self.copy_btn.configure(state="normal" if loaded and self.result else "disabled")
         self.column.configure(state="readonly" if loaded else "disabled")
@@ -361,6 +408,21 @@ class QueryWindow(tk.Toplevel):
         if path:
             self.load(Path(path), Path(source))
 
+    def preview(self):
+        where = self.conditions()
+        if where is not None:
+            self.run("条件に合う行を取り出しています…", self.session.preview, self.show_rows, where, PREVIEW)
+
+    def show_rows(self, output):
+        rows, more = output
+        if not rows:
+            self.status.set("条件に合う行はありません。")
+            return
+        if self.rows_window is not None and self.rows_window.winfo_exists():
+            self.rows_window.destroy()
+        self.rows_window = RowsWindow(self, f"{self.path.name}   ·   条件に合う行", self.columns, rows, more)
+        self.status.set(f"条件に合う行を先頭から {len(rows):,} 行、別のウィンドウに表示しました。")
+
     def export_selected(self):
         where = self.conditions()
         if where is None:
@@ -393,6 +455,7 @@ class QueryWindow(tk.Toplevel):
 
     def loaded(self, info):
         self.path, columns, self.total, size, built_ms = info
+        self.columns = columns
         self.filename.set(str(self.path))
         self.title(f"{self.path.name}   ·   圧縮集計   ·   FoldRAM")
         raw_bytes = self.total * len(columns) * 8

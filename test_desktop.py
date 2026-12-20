@@ -335,6 +335,27 @@ class QueryWindowTests(WindowCase):
         lines = target.read_text(encoding="utf-8").splitlines()
         self.assertEqual(lines[0], "store,price,id")
         self.assertEqual(lines[1:], [",".join(map(str, row)) for row in chosen])
+        # A look at the rows themselves: the first 500 that pass, in file order.
+        window.preview()
+        self.pump(lambda: window.busy)
+        listing = window.rows_window
+        listing.withdraw()
+        items = listing.table.get_children()
+        self.assertEqual(len(items), min(len(chosen), self.ui.PREVIEW))
+        self.assertEqual(listing.table.item(items[0], "values"), tuple(f"{value:,}" for value in chosen[0]))
+        self.assertEqual(listing.table.item(items[-1], "values"), tuple(f"{value:,}" for value in chosen[len(items) - 1]))
+        self.assertEqual(listing.table.heading("1", "text"), "price")
+        with patch.object(listing, "clipboard_clear"), patch.object(listing, "clipboard_append") as paste:
+            listing.copy()
+        copied = paste.call_args.args[0].splitlines()
+        self.assertEqual((copied[0], copied[1], len(copied)), ("store\tprice\tid", "\t".join(map(str, chosen[0])), len(items) + 1))
+        self.assertIn("500", window.status.get())
+        # No row passes: a message instead of an empty window.
+        value.set("999")
+        window.preview()
+        self.pump(lambda: window.busy)
+        self.assertIn("ありません", window.status.get())
+        value.set("1, 3 5")
         # The median can be left out. The totals stay and its field shows no value.
         window.with_median.set(False)
         window.changed()
