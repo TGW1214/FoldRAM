@@ -108,14 +108,44 @@ class FoldTests(unittest.TestCase):
             self.assertEqual(archive.stats()["page_reads"], pages)
         unpack(self.packed, self.restored)
         self.assertEqual(self.restored.read_bytes(), data)
-        # A budget below the original eight pages still returns the same bytes.
+        # With fewer cache slots than pages the lines are restored in batches.
+        # A page is decoded once per batch, not once for each of the 9,000 lines.
         with Archive(self.packed, cache_bytes=0) as archive:
             self.assertEqual(archive.stats()["cache_pages"], 8)
+            pieces = list(archive.chunks())
+            self.assertEqual(b"".join(pieces), data)
+            self.assertLessEqual(max(map(len, pieces)), 1024**2)
+            batches = -(-len(data) // (8 * PAGE))
+            stats = archive.stats()
+            self.assertEqual(stats["page_reads"], 0)
+            self.assertTrue(pages < stats["batch_page_reads"] <= batches * pages)
+            # Random reads still use the cache, and a full read after them is unchanged.
+            self.assertEqual(archive.read(500000, 300), data[500000:500300])
             self.assertEqual(b"".join(archive.chunks()), data)
-            self.assertGreater(archive.stats()["page_reads"], pages)
+        unpack(self.packed, self.restored.with_name("small-cache.bin"), cache_bytes=0)
+        self.assertEqual(self.restored.with_name("small-cache.bin").read_bytes(), data)
         for budget in (-1, 1.5, None):
             with self.assertRaises(ValueError):
                 Archive(self.packed, cache_bytes=budget)
+
+    def test_batched_restore_of_repeated_and_long_lines(self):
+        rng = random.Random(1220)
+        lines = [b"%05d %s\n" % (n, rng.randbytes(rng.randrange(1, 60)).hex().encode()) for n in range(12000)]
+        lines += [b"x" * (3 * LEAF + 5) + b"\n", b"", b"\n", rng.randbytes(LEAF)]
+        data = b"".join(rng.choice(lines) for _ in range(60000)) + b"no newline at the end"
+        self.encode(data)
+        for budget in (0, 3 * PAGE, 9 * PAGE):
+            with self.subTest(cache=budget), Archive(self.packed, cache_bytes=budget) as archive:
+                self.assertGreater(len(archive.pages), archive.stats()["cache_pages"])
+                digest = hashlib.sha256()
+                for piece in archive.chunks():
+                    digest.update(piece)
+                self.assertEqual(digest.digest(), archive.digest)
+                self.assertGreater(archive.stats()["batch_page_reads"], 0)
+                self.assertEqual(archive.count(lines[5][:9]), data.count(lines[5][:9]))
+        with Archive(self.packed) as archive:
+            self.assertEqual(b"".join(archive.chunks()), data)
+            self.assertEqual(archive.stats()["batch_page_reads"], 0)
 
     def test_sparse_hits_are_assigned_to_their_own_line(self):
         # The unterminated last line sorts before other lines in its page, so a

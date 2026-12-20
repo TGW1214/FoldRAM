@@ -133,11 +133,14 @@ class Archive:
         if not isinstance(cache_bytes, int) or cache_bytes < 0:
             raise ValueError("Invalid cache budget")
         self.file = Path(path).open("rb")
+        self._budget = cache_bytes
+        self._batch_reads = 0
         try:
             self._load()
             # Leaves are stored in sorted order, so a front-to-back read visits
-            # the dictionary pages at random. With fewer slots than pages nearly
-            # every line decodes a whole page again. Never go below the original 8.
+            # the dictionary pages at random. Reading line by line with fewer
+            # slots than pages would decode a whole page for nearly every line,
+            # which is why chunks() then works in batches. Never go below the original 8.
             slots = max(8, min(len(self.pages), cache_bytes // PAGE))
             self._page = lru_cache(maxsize=slots)(self._load_page)
         except BaseException:
@@ -229,7 +232,8 @@ class Archive:
         return dict(original_bytes=self.size, sha256=self.digest.hex(), leaves=len(self.leaves),
                     rules=len(self.rules), height=self.height, pages=len(self.pages),
                     unique_leaf_bytes=sum(self.page_lengths), line_aligned=self.line_aligned,
-                    cache_pages=info.maxsize, page_hits=info.hits, page_reads=info.misses)
+                    cache_pages=info.maxsize, page_hits=info.hits, page_reads=info.misses,
+                    batch_page_reads=self._batch_reads)
 
     @cached_property
     def line_aligned(self):
@@ -270,9 +274,45 @@ class Archive:
             first[page + 1] += first[page]
         return [offset for _, offset in self.leaves], first
 
+    def _batches(self):
+        """The whole file in order when the decoded pages do not all fit in the cache.
+
+        Take as many lines in file order as the budget allows, decode the pages
+        they need once each, in page order, and join the lines. A page is then
+        decoded once per batch instead of once per line.
+        """
+        leaves, rules, lengths = self.leaves, self.rules, self.lengths
+        count = len(leaves)
+        # A short line costs a few times its length in bookkeeping while it is held.
+        limit = max(self._budget // 4, 8 * PAGE)
+        stack = [len(lengths) - 1]
+        while stack:
+            order, pending = [], 0
+            while stack and pending < limit:
+                node = stack.pop()
+                if node >= count:
+                    stack.extend(rules[node - count][::-1])
+                else:
+                    order.append(node)
+                    pending += lengths[node]
+            text, number, raw = {}, -1, b""
+            for node in sorted(set(order)):
+                page, offset = leaves[node]
+                if page != number:
+                    number, raw = page, self._load_page(page)
+                    self._batch_reads += 1
+                text[node] = raw[offset:offset + lengths[node]]
+            data = b"".join(map(text.__getitem__, order))
+            del text, order, raw
+            for start in range(0, len(data), 1024**2):
+                yield data[start:start + 1024**2]
+
     def chunks(self):
         """Yield the whole file in order, in pieces of about 1 MiB."""
         if not self.size:
+            return
+        if len(self.pages) > self._page.cache_info().maxsize:
+            yield from self._batches()
             return
         # An explicit stack avoids one suspended generator per level for every line.
         leaves, rules, lengths, page = self.leaves, self.rules, self.lengths, self._page
