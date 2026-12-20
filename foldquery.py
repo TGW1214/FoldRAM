@@ -11,10 +11,12 @@ import re
 import struct
 import sys
 from array import array
+from bisect import bisect_left
 from collections import OrderedDict
 from contextlib import contextmanager
+from fractions import Fraction
 from functools import lru_cache
-from itertools import chain, islice
+from itertools import chain, compress, islice
 from typing import NamedTuple
 
 from foldfast import Image, _new
@@ -38,8 +40,9 @@ MAX_SCHEMA = 65536
 DEFAULT_CACHE = 16 << 20         # decoded bit planes kept between queries
 GROUP_LIMIT = 4096               # distinct keys one grouped query may return
 LOW, HIGH = -(1 << 63), (1 << 63) - 1
-EQ, NE, LT, GE = range(4)
+EQ, NE, LT, GE, IN, OUT = range(6)   # IN and OUT take a list of values and run in Python only
 OPS = {"==": EQ, "!=": NE, "<": LT, ">=": GE, "<=": LT, ">": GE}
+PICK = bytes.maketrans(b"01", b"\0\1")
 DECIMAL = re.compile(r"[+-]?[0-9]+")
 BREAK = re.compile(r"\r\n|\r|\n")
 LOG = re.compile(r"FoldRAM  DEMO  \|  row (\d+)  \|  stream (\d+)  \|  level (\d+)  \|  OK *")
@@ -287,6 +290,16 @@ def _filters(fields, conditions):
     plan = []
     for index, op, value in conditions:
         base, bits, offset = fields[index]
+        if op in (IN, OUT):
+            # Keep the listed values that a row of this block can have, in offset space.
+            keys = sorted({v - base for v in value if 0 <= v - base < (1 << bits)})
+            none, every = not keys, len(keys) == 1 << bits
+            if none if op == IN else every:
+                return None     # No row of the block can pass.
+            if not (every if op == IN else none):   # Otherwise every row passes.
+                plan.append((offset, bits, op, keys) if len(keys) > 1 else
+                            (offset, bits, EQ if op == IN else NE, keys[0]))
+            continue
         key = value - base
         if op in (EQ, NE):
             if not 0 <= key < (1 << bits):
@@ -301,7 +314,34 @@ def _filters(fields, conditions):
     return plan
 
 
+def _plain(plan):
+    """True when the C kernel can run every step. It has no test for a list of values."""
+    return all(step[2] < IN for step in plan)
+
+
+def _members(planes, keys, full):
+    """Rows whose value is one of the sorted keys. Bits that keys share are tested once."""
+    def walk(rows, bit, low, high):
+        # keys[low:high] agree above `bit`, and so do the rows.
+        while bit >= 0 and rows:
+            middle = bisect_left(keys, (keys[low] >> bit | 1) << bit, low, high)
+            ones = rows & planes[bit]
+            bit -= 1
+            if middle == high:
+                rows ^= ones
+            elif middle == low:
+                rows = ones
+            else:
+                return walk(rows ^ ones, bit, low, middle) | walk(ones, bit, middle, high)
+        return rows
+
+    return walk(full, len(planes) - 1, 0, len(keys))
+
+
 def _compare(planes, key, op, full):
+    if op in (IN, OUT):
+        mask = _members(planes, key, full)
+        return mask if op == IN else mask ^ full
     if op in (EQ, NE):
         mask = full
         for bit, data in enumerate(planes):
@@ -325,6 +365,32 @@ def _select(planes, n, plan):
         if not mask:
             break
     return mask
+
+
+def _below(mask, planes, key):
+    """Count the selected rows whose offset value is less than key, for 0 <= key < 2**bits."""
+    count = 0
+    for bit in reversed(range(len(planes))):
+        ones = mask & planes[bit]       # mask holds the rows that equal key above this bit
+        if (key >> bit) & 1:
+            count += (mask ^ ones).bit_count()
+            mask = ones
+        else:
+            mask ^= ones
+        if not mask:
+            break
+    return count
+
+
+def _share(value):
+    """A position from 0 to 1 as an exact fraction. 0.1 means one tenth, not its float."""
+    try:
+        share = Fraction(str(value)) if isinstance(value, float) else Fraction(value)
+    except (TypeError, ValueError, ZeroDivisionError):
+        share = None
+    if share is None or not 0 <= share <= 1:
+        raise ValueError("Expected a share from 0 to 1")
+    return share
 
 
 def _reduce(mask, xs, ys):
@@ -399,11 +465,14 @@ class _Total:
         return result
 
 
-def _expand(data, n, field):
-    """Inverse bit transpose, used only for explicit row access and CSV export."""
+def _expand(data, n, field, chosen=None):
+    """Inverse bit transpose, used only for explicit row access and CSV export.
+
+    `chosen` has one byte per row, nonzero for the rows to return.
+    """
     base, bits, offset = field
     if not bits:
-        return [base] * n
+        return [base] * (n if chosen is None else n - chosen.count(0))
     stride = (n + 63) // 64 * 8
     values = array(_storage(bits))
     raw = bytearray(stride * 8 * values.itemsize)
@@ -416,7 +485,7 @@ def _expand(data, n, field):
     values.frombytes(raw)
     if sys.byteorder != "little":
         values.byteswap()
-    return [base + v for v in values[:n]]
+    return [base + v for v in (values[:n] if chosen is None else compress(values, chosen))]
 
 
 class Table:
@@ -510,9 +579,15 @@ class Table:
     def _conditions(self, where):
         conditions = []
         for name, op, value in where:
-            if op not in OPS or type(value) is not int:
+            if op in ("in", "not in"):
+                if (not isinstance(value, (list, tuple, set, frozenset))
+                        or any(type(v) is not int for v in value)):
+                    raise ValueError("Expected a list of integers after in or not in")
+                conditions.append((self._column(name), IN if op == "in" else OUT, frozenset(value)))
+            elif op not in OPS or type(value) is not int:
                 raise ValueError("Expected ==, !=, <, <=, > or >= and an integer")
-            conditions.append((self._column(name), OPS[op], value + (op in ("<=", ">"))))
+            else:
+                conditions.append((self._column(name), OPS[op], value + (op in ("<=", ">"))))
         return conditions
 
     def stats(self):
@@ -536,7 +611,8 @@ class Table:
                 continue
             x = fields[xi]
             y = fields[yi] if yi is not None else None
-            if native is not None and len(plan) <= 64 and x.bits + (y.bits if y else 0) <= 48:
+            if (native is not None and len(plan) <= 64 and x.bits + (y.bits if y else 0) <= 48
+                    and _plain(plan)):
                 result = native.aggregate(self._data, n, x.offset, x.bits,
                                           y.offset if y else 0, y.bits if y else 0, plan)
             else:
@@ -577,7 +653,8 @@ class Table:
             parts = _split(selected, planes(g.offset, g.bits), limit)
             # The C kernel takes filters, not a row mask. One more equality
             # filter per key is still much cheaper than reducing in Python.
-            fast = native is not None and len(plan) < 64 and x.bits + (y.bits if y else 0) <= 48
+            fast = (native is not None and len(plan) < 64 and x.bits + (y.bits if y else 0) <= 48
+                    and _plain(plan))
             xs = ys = ()
             if not fast:
                 xs = planes(x.offset, x.bits)
@@ -597,18 +674,87 @@ class Table:
                 totals[key].add(result, x, y)
         return {key: totals[key].result(yi is not None) for key in sorted(totals)}
 
-    def rows(self):
-        """Reconstruct integer tuples in original order, one block at a time."""
+    def quantile(self, column, q, *, where=()):
+        """Value at a position among the selected rows in sorted order, without rebuilding them.
+
+        q runs from 0 to 1. The answer is the smallest value with at least that share
+        of the selected rows at or below it, so 0.5 gives the lower median, 0 the
+        minimum and 1 the maximum. A list of shares returns a list. With no selected
+        row the answer is None.
+        """
         if self._data is None:
             raise ValueError("Closed FRQ")
+        single = not isinstance(q, (list, tuple))
+        shares = [_share(value) for value in ((q,) if single else q)]
+        xi = self._column(column)
+        conditions = self._conditions(where)
+        blocks = []
         for n, fields in self._blocks:
-            yield from zip(*(_expand(self._data, n, col) for col in fields))
+            plan = _filters(fields, conditions)
+            if plan is None:
+                continue
+            planes = self._planes(n)
+            mask = _select(planes, n, plan)
+            if mask:
+                blocks.append((mask, mask.bit_count(), fields[xi], planes))
+        total = sum(hits for _, hits, _, _ in blocks)
+        answers = []
+        for share in shares:
+            if not total:
+                answers.append(None)
+                continue
+            rank = max(-(-share.numerator * total // share.denominator), 1) - 1
+            # Halve the range of values. `low` always has at most `rank` selected
+            # rows below it and `high` has more, so they close in on the answer.
+            low = min(x.base for _, _, x, _ in blocks)
+            high = max(x.base + (1 << x.bits) for _, _, x, _ in blocks)
+            while high - low > 1:
+                middle = (low + high) // 2
+                below = 0
+                for mask, hits, x, planes in blocks:
+                    key = middle - x.base
+                    if key >= 1 << x.bits:
+                        below += hits
+                    elif key > 0:
+                        below += _below(mask, planes(x.offset, x.bits), key)
+                    if below > rank:
+                        break
+                if below > rank:
+                    high = middle
+                else:
+                    low = middle
+            answers.append(low)
+        return answers[0] if single else answers
 
-    def export(self, target):
+    def rows(self, where=()):
+        """Reconstruct integer tuples in original order, one block at a time.
+
+        With filters only the rows that pass are returned, and a block without
+        such a row is not decoded.
+        """
+        if self._data is None:
+            raise ValueError("Closed FRQ")
+        conditions = self._conditions(where)
+        for n, fields in self._blocks:
+            chosen = None
+            if conditions:
+                plan = _filters(fields, conditions)
+                if plan is None:
+                    continue
+                mask = _select(self._planes(n), n, plan)
+                if not mask:
+                    continue
+                if mask != (1 << n) - 1:
+                    chosen = f"{mask:0{n}b}"[::-1].encode().translate(PICK)
+            yield from zip(*(_expand(self._data, n, col, chosen) for col in fields))
+
+    def export(self, target, where=()):
+        """Write the table, or the rows that pass the filters, as CSV with a header."""
+        self._conditions(where)     # Refuse a bad filter before creating the file.
         with _new(target) as out, io.TextIOWrapper(out, encoding="utf-8", newline="") as text:
             w = csv.writer(text)
             w.writerow(self.columns)
-            w.writerows(self.rows())
+            w.writerows(self.rows(where))
 
     def close(self):
         if self._data is not None:
@@ -634,10 +780,16 @@ def main():
             cmd.add_argument("target", type=Path)
         if name == "build":
             cmd.add_argument("--demo-log", action="store_true", help="Import the bundled example.frx log")
+        if name in ("query", "export"):
+            cmd.add_argument("--where", action="append", nargs=3, metavar=("COLUMN", "OP", "VALUE"), default=[],
+                             help='Keep the rows that pass. OP is ==, !=, <, <=, > or >=, '
+                                  'or in or "not in" with a VALUE such as 3,5,8')
         if name == "query":
             cmd.add_argument("column")
-            cmd.add_argument("--where", action="append", nargs=3, metavar=("COLUMN", "OP", "VALUE"), default=[])
             cmd.add_argument("--multiply", help="Also compute sum(column * MULTIPLY)")
+            cmd.add_argument("--quantile", action="append", default=[], metavar="SHARE",
+                             help="Also print the value at this position among the selected rows "
+                                  "in sorted order, from 0 to 1. 0.5 is the lower median")
             cmd.add_argument("--group-by", metavar="COLUMN",
                              help="Print one result per distinct value of COLUMN")
             cmd.add_argument("--group-limit", type=int, default=GROUP_LIMIT, metavar="N",
@@ -648,22 +800,31 @@ def main():
             build(args.source, args.target, demo_log=args.demo_log)
             return
         with Table(args.source) as table:
-            if args.action == "export":
-                table.export(args.target)
-                return
             if args.action == "info":
                 result = dict(columns=table.columns, rows=table.row_count,
                               bytes=args.source.stat().st_size, native=bool(native))
             else:
-                where = [(col, op, int(v)) for col, op, v in args.where]
+                where = [(col, op, [int(v) for v in value.split(",")] if op in ("in", "not in") else int(value))
+                         for col, op, value in args.where]
+                if args.action == "export":
+                    table.export(args.target, where)
+                    return
+
+                def ranked(result, where):
+                    if args.quantile:
+                        values = table.quantile(args.column, args.quantile, where=where)
+                        result["quantiles"] = dict(zip(args.quantile, values))
+                    return result
+
                 if args.group_by is None:
-                    result = table.query(args.column, where=where, multiply=args.multiply)
+                    result = ranked(table.query(args.column, where=where, multiply=args.multiply), where)
                 else:
                     groups = table.group(args.group_by, args.column, where=where,
                                          multiply=args.multiply, limit=args.group_limit)
                     # A column may itself be called count or sum, so the value has a fixed name.
-                    result = dict(by=args.group_by,
-                                  groups=[dict(key=key, **stats) for key, stats in groups.items()])
+                    result = dict(by=args.group_by, groups=[
+                        ranked(dict(key=key, **stats), where + [(args.group_by, "==", key)])
+                        for key, stats in groups.items()])
             print(json.dumps(result, ensure_ascii=False))
     except (ValueError, OSError) as exc:
         parser.error(str(exc))

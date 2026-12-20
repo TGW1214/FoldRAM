@@ -24,16 +24,17 @@ The desktop interface is in Japanese. To try your own file, click **作成…** 
 
 The v2.0.0 release predates the optimized FRX reader, Query and Matrix. The current source includes offline demos. All three launchers work with standard Python on Windows.
 
-* **Query** — Run `Start_FoldQuery.cmd` to try the million-row sales demo. Filter and aggregate signed integers without reconstructing rows. Tick **値ごとに分ける** (Split by value) for one result per store or per value of any column with up to 4,096 distinct values. To import your own table, use a UTF-8 CSV with a header and one integer per field.
+* **Query** — Run `Start_FoldQuery.cmd` to try the million-row sales demo. Filter and aggregate signed integers without reconstructing rows. Tick **値ごとに分ける** (Split by value) for one result per store or per value of any column with up to 4,096 distinct values. Each result also shows the mean and the median, filters accept lists of values with `in`, and the rows that pass can be written to CSV. To import your own table, use a UTF-8 CSV with a header and one integer per field.
 * **Matrix** — Run `Start_FoldMatrix.cmd` to draw a digit or classify 100 examples using a packed one-bit model. The comparison window shows recorded CPU and GPU timings. The interactive demo runs on the CPU.
 
 ```powershell
 python.exe -B foldquery.py query example.frq level --where stream "==" 7
 python.exe -B foldquery.py query sales.frq price --group-by store --where units ">=" 1
+python.exe -B foldquery.py query sales.frq price --where store in 3,5,8 --quantile 0.5
 python.exe -B foldquery.py build input.csv data.frq
 ```
 
-The first command returns 20,165 matching rows and a sum of 998,215. The second prints the count, sum, minimum and maximum of `price` for each of the 64 stores. The third requires an existing CSV and a new output filename.
+The first command returns 20,165 matching rows and a sum of 998,215. The second prints the count, sum, minimum and maximum of `price` for each of the 64 stores. The third prints the same totals and the median for three stores, found on the bit planes without rebuilding rows. The last requires an existing CSV and a new output filename.
 
 The source ZIP ships no native modules, so the changes of 2026-12-19 target the standard-library paths it runs. On the same PC and against the previous commit, restoring a 16 MiB `.fold` of source code took 0.66 s versus 31.1 s, importing the 1,048,576-row sales CSV 1.05 s versus 3.62 s and classifying one digit 0.57 ms versus 2.27 ms. With the native modules, 12,000 reads of a 16 MiB text FRX took 28.3 ms versus 74.0 ms, because less of the cache is set aside for dictionaries. While one download was paused, a second range request was answered in 2.3 ms instead of 3.7 s. Formats and C sources are unchanged. With the native query module, totals per value take as long as 64 separate queries did. [Details and method in Japanese](FoldRAM_操作性と標準Pythonの高速化.md) · [Raw results](measurements2/changes.json)
 
@@ -140,7 +141,7 @@ The log and sales examples are synthetic. `terrain.frq` contains aspect, slope a
 | 形式 | 用途 | 操作 |
 |---|---|---|
 | `.frx` | 確定したデータの高速な部分読み出し | 4 KiB単位の読み出し、検証、復元 |
-| [`.frq`](FoldRAM_圧縮集計.md) | 圧縮した整数表の絞り込みと集計 | `Start_FoldQuery.cmd` で模擬売上や地形データを集計。店舗別など値ごとの集計にも対応 |
+| [`.frq`](FoldRAM_圧縮集計.md) | 圧縮した整数表の絞り込みと集計 | `Start_FoldQuery.cmd` で模擬売上や地形データを集計。店舗別など値ごとの集計、平均と中央値、条件に合う行の書き出しにも対応 |
 | [`.fmx`](FoldRAM_Matrix.md) | 1ビットの重みを使った推論 | `Start_FoldMatrix.cmd` で手書き数字を判定 |
 | [`.fram`](FoldRAM_使い方と実測.md) | 追記や部分更新が必要なデータ | 読み出し、PythonまたはCLIからの書き込み |
 | [`.fold`](Fold_使い方と実測.md) | 同じ行が繰り返されるテキストの集計 | 初代の専用CLIで出現回数を集計 |

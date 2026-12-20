@@ -17,7 +17,23 @@ DEMOS = (("模擬売上   ·   104万行", SALES), ("地形の実測値   ·   5
 FRQ_FILES = [("FoldRAM 集計用", "*.frq")]
 UI = "Yu Gothic UI"
 INK, MUTED, ACCENT, TINT = "#112e3f", "#4a6272", "#006e64", "#eff7f6"
-FIELDS = (("count", "該当行数"), ("sum", "合計"), ("min", "最小値"), ("max", "最大値"), ("dot", "積和"))
+FIELDS = (("count", "該当行数"), ("sum", "合計"), ("mean", "平均"), ("min", "最小値"),
+          ("median", "中央値"), ("max", "最大値"), ("dot", "積和"))
+COLUMNS = tuple(field for field in FIELDS if field[0] != "median")   # The table has no median per value.
+OPERATORS = ("==", "!=", ">", ">=", "<", "<=", "in", "not in")
+
+
+def figure(stats, key):
+    """One number of a result. The mean follows from the sum and the count."""
+    if key == "mean":
+        return stats["sum"] / stats["count"] if stats.get("count") else None
+    return stats.get(key)
+
+
+def shown(number):
+    if number is None:
+        return "—"
+    return f"{number:,.2f}" if isinstance(number, float) else f"{number:,}"
 
 
 class Session:
@@ -39,14 +55,18 @@ class Session:
 
     def query(self, column, where, multiply, by=None):
         start = perf_counter_ns()
-        if by is None:
-            result = self.table.query(column, where=where, multiply=multiply)
-        else:
+        if by is not None:
             result = self.table.group(by, column, where=where, multiply=multiply)
-        return result, (perf_counter_ns() - start) / 1e6, by
+            return result, (perf_counter_ns() - start) / 1e6, by, None
+        result = self.table.query(column, where=where, multiply=multiply)
+        ms = (perf_counter_ns() - start) / 1e6
+        # The median is a second pass over the bit planes, so it is timed on its own.
+        start = perf_counter_ns()
+        result["median"] = self.table.quantile(column, 0.5, where=where)
+        return result, ms, by, (perf_counter_ns() - start) / 1e6
 
-    def export(self, path):
-        self.table.export(path)
+    def export(self, path, where=()):
+        self.table.export(path, where)
         return path
 
     def close(self):
@@ -65,6 +85,7 @@ class QueryWindow(tk.Toplevel):
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="FRQ")
         self.path = self.result = self.result_by = None
         self.busy = self.closing = False
+        self.order = ("key", False)     # column the table is sorted by, and whether largest first
         self.status = tk.StringVar(self, "FRQ を開くか、見出し付きの整数 CSV から作成してください。")
         self.filename = tk.StringVar(self, "ファイル未選択")
         self.summary = tk.StringVar(self)
@@ -148,7 +169,7 @@ class QueryWindow(tk.Toplevel):
             self.checks.append(check)
             name = self.combo(group, 14)
             name.pack(side="left", padx=4)
-            operator = self.combo(group, 4, ("==", "!=", ">", ">=", "<", "<="))
+            operator = self.combo(group, 6, OPERATORS)
             operator.pack(side="left", padx=(0, 4))
             value = tk.StringVar(self)
             self.traces.append((value, value.trace_add("write", self.changed)))
@@ -159,6 +180,8 @@ class QueryWindow(tk.Toplevel):
         self.reset_btn.grid(row=7, column=0, sticky="w", pady=(18, 0))
         self.run_btn = ttk.Button(form, text="圧縮したまま集計", command=self.calculate, style="Go.TButton")
         self.run_btn.grid(row=7, column=1, sticky="ew", padx=(12, 0), pady=(18, 0))
+        self.pick_btn = ttk.Button(form, text="条件に合う行を CSV に書き出す…", command=self.export_selected)
+        self.pick_btn.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(8, 0))
 
         result = tk.Frame(body, bg=TINT, padx=16, pady=12)
         result.pack(side="left", fill="both", expand=True)
@@ -180,24 +203,24 @@ class QueryWindow(tk.Toplevel):
                              justify="right", fg=ACCENT if key == "sum" else INK)
             entry.grid(row=i, column=1, sticky="ew")
             self.single += [name, entry]
-        # One row per key. It takes the place of the five totals while grouping.
+        # One row per key. It takes the place of the totals while grouping.
         self.groups = tk.Frame(result, bg=TINT)
         self.groups.grid(row=2, column=0, columnspan=2, rowspan=len(FIELDS), sticky="nsew")
         self.groups.columnconfigure(0, weight=1)
         self.groups.rowconfigure(0, weight=1)
-        self.table = ttk.Treeview(self.groups, columns=("key", *(key for key, _ in FIELDS)),
+        self.table = ttk.Treeview(self.groups, columns=("key", *(key for key, _ in COLUMNS)),
                                   show="headings", height=6, selectmode="browse")
-        for key, label in (("key", "値"), *FIELDS):
-            self.table.heading(key, text=label, anchor="e")
+        for key, label in (("key", "値"), *COLUMNS):
+            self.table.heading(key, text=label, anchor="e", command=lambda key=key: self.sort_by(key))
             self.table.column(key, anchor="e", stretch=True,
-                              width={"key": 70, "count": 80, "min": 70, "max": 70}.get(key, 120))
+                              width={"key": 70, "count": 80, "mean": 90, "min": 70, "max": 70}.get(key, 120))
         scroll = ttk.Scrollbar(self.groups, orient="vertical", command=self.table.yview)
         self.table.configure(yscrollcommand=scroll.set)
         self.table.grid(row=0, column=0, sticky="nsew")
         scroll.grid(row=0, column=1, sticky="ns")
         self.groups.grid_remove()
         self.copy_btn = ttk.Button(result, text="結果をコピー", command=self.copy)
-        self.copy_btn.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        self.copy_btn.grid(row=2 + len(FIELDS), column=0, columnspan=2, sticky="ew", pady=(10, 0))
 
         self.progress = ttk.Progressbar(self, mode="indeterminate")
         self.progress.pack(fill="x", padx=20)
@@ -215,7 +238,8 @@ class QueryWindow(tk.Toplevel):
             button.configure(state="disabled" if self.busy else "normal")
         if not self.samples:
             self.sample_btn.configure(state="disabled")
-        for widget in (*self.checks, self.group_check, self.export_btn, self.run_btn, self.reset_btn):
+        for widget in (*self.checks, self.group_check, self.export_btn, self.run_btn, self.reset_btn,
+                       self.pick_btn):
             widget.configure(state="normal" if loaded else "disabled")
         self.copy_btn.configure(state="normal" if loaded and self.result else "disabled")
         self.column.configure(state="readonly" if loaded else "disabled")
@@ -229,6 +253,7 @@ class QueryWindow(tk.Toplevel):
 
     def changed(self, *_):
         self.result = self.result_by = None
+        self.order = ("key", False)
         self.elapsed.configure(text="—")
         self.share.configure(value=0)
         for value in self.values.values():
@@ -239,13 +264,15 @@ class QueryWindow(tk.Toplevel):
         self.enable()
 
     def view(self, grouped):
-        """Show either the five totals or the table with one row per key."""
+        """Show either the totals or the table with one row per key."""
         if grouped:
             for widget in self.single:
                 widget.grid_remove()
-            columns = ["key", *(key for key, _ in FIELDS if key != "dot" or self.enabled[0].get())]
+            columns = ["key", *(key for key, _ in COLUMNS if key != "dot" or self.enabled[0].get())]
             self.table.configure(displaycolumns=columns)
-            self.table.heading("key", text=self.by.get() or "値")
+            for key, label in (("key", self.result_by or self.by.get() or "値"), *COLUMNS):
+                arrow = ("  ▼" if self.order[1] else "  ▲") if key == self.order[0] else ""
+                self.table.heading(key, text=label + arrow)
             self.groups.grid()
         else:
             self.groups.grid_remove()
@@ -318,6 +345,18 @@ class QueryWindow(tk.Toplevel):
         if path:
             self.load(Path(path), Path(source))
 
+    def export_selected(self):
+        where = self.conditions()
+        if where is None:
+            return
+        path = filedialog.asksaveasfilename(
+            parent=self, title="条件に合う行を新しい CSV に書き出す", filetypes=[("CSV", "*.csv")],
+            initialfile=self.path.stem + ".selected.csv", defaultextension=".csv", confirmoverwrite=False)
+        if path:
+            self.run("条件に合う行を CSV に書き出しています…", self.session.export,
+                     lambda output: self.status.set(f"条件に合う行を書き出しました。  {output}"),
+                     Path(path), where)
+
     def export(self):
         path = filedialog.asksaveasfilename(
             parent=self, title="全行を新しい CSV に書き出す", filetypes=[("CSV", "*.csv")],
@@ -367,26 +406,40 @@ class QueryWindow(tk.Toplevel):
         if demo:
             self.calculate()
 
+    def conditions(self):
+        """The enabled filters, or None after pointing at an entry that is not a number."""
+        where = []
+        for flag, (name, op, value, entry) in zip(self.enabled[1:], self.filters):
+            if not flag.get():
+                continue
+            try:
+                if op.get() in ("in", "not in"):
+                    number = [int(part, 10) for part in value.get().replace(",", " ").split()]
+                    if not number:
+                        raise ValueError
+                else:
+                    number = int(value.get(), 10)
+            except ValueError:
+                self.status.set("絞り込み条件には整数を入力してください。"
+                                "in と not in はカンマで区切って複数の値を指定できます。")
+                entry.focus_set()
+                return None
+            where.append((name.get(), op.get(), number))
+        return where
+
     def calculate(self):
         if self.busy or self.path is None:
             return
-        where = []
-        for flag, (name, op, value, entry) in zip(self.enabled[1:], self.filters):
-            if flag.get():
-                try:
-                    number = int(value.get(), 10)
-                except ValueError:
-                    self.status.set("絞り込み条件には整数を入力してください。")
-                    entry.focus_set()
-                    return
-                where.append((name.get(), op.get(), number))
+        where = self.conditions()
+        if where is None:
+            return
         factor = self.factor.get() if self.enabled[0].get() else None
         by = self.by.get() if self.grouped.get() else None
         self.run("圧縮データを集計しています…", self.session.query, self.show_result,
                  self.column.get(), where, factor, by)
 
     def show_result(self, output):
-        self.result, ms, self.result_by = output
+        self.result, ms, self.result_by, median_ms = output
         self.elapsed.configure(text=f"{ms:,.3f} ms")
         if self.result_by is not None:
             return self.show_groups()
@@ -394,35 +447,48 @@ class QueryWindow(tk.Toplevel):
         fraction = count / self.total if self.total else 0
         self.share.configure(value=fraction)
         for key, value in self.values.items():
-            number = self.result.get(key)
-            value.set(f"{number:,}" if number is not None else "—")
+            value.set(shown(figure(self.result, key)))
         hint = "長い数値は「結果をコピー」で全桁を確認できます。" if any(
-            len(value.get()) > 21 for value in self.values.values()) else "時間は集計処理のみです。"
+            len(value.get()) > 21 for value in self.values.values()) else (
+            f"時間は中央値を除く集計処理です。中央値は別に {median_ms:,.1f} ms。")
         self.status.set(f"該当率 {fraction:.2%}    ·    行を復元せずに集計しました。{hint}")
+
+    def ordered(self):
+        """The rows of a grouped result in the order the table shows them."""
+        key, descending = self.order
+        if key == "key":
+            return sorted(self.result.items(), reverse=descending)
+        return sorted(self.result.items(), key=lambda item: figure(item[1], key), reverse=descending)
+
+    def sort_by(self, key):
+        """Order the table by a column. A second click on the same column reverses it."""
+        if self.result_by is None or not self.result:
+            return
+        self.order = (key, not self.order[1] if key == self.order[0] else key != "key")
+        self.show_groups()
 
     def show_groups(self):
         self.view(True)
-        self.table.heading("key", text=self.result_by)
         self.table.delete(*self.table.get_children())
-        for key, stats in self.result.items():
+        for key, stats in self.ordered():
             self.table.insert("", "end", values=(f"{key:,}", *(
-                f"{stats[name]:,}" if stats.get(name) is not None else "—" for name, _ in FIELDS)))
+                shown(figure(stats, name)) for name, _ in COLUMNS)))
         count = sum(stats["count"] for stats in self.result.values())
         fraction = count / self.total if self.total else 0
         self.share.configure(value=fraction)
         self.status.set(f"{len(self.result):,} 種類    ·    該当率 {fraction:.2%}    ·    "
-                        "行を復元せずに集計しました。「結果をコピー」で表計算ソフトに貼り付けられます。")
+                        "見出しを押すと並べ替えます。「結果をコピー」で表計算ソフトに貼り付けられます。")
 
     def copy(self):
         if self.result_by is None:
-            text = "\n".join(f"{label}\t{self.result[key]}" for key, label in FIELDS
-                             if self.result.get(key) is not None)
+            text = "\n".join(f"{label}\t{figure(self.result, key)}" for key, label in FIELDS
+                             if figure(self.result, key) is not None)
         else:
             with_dot = any("dot" in stats for stats in self.result.values())
-            fields = [(key, label) for key, label in FIELDS if key != "dot" or with_dot]
+            fields = [(key, label) for key, label in COLUMNS if key != "dot" or with_dot]
             lines = ["\t".join([self.result_by, *(label for _, label in fields)])]
-            lines += ["\t".join([str(key), *(str(stats.get(name, "")) for name, _ in fields)])
-                      for key, stats in self.result.items()]
+            lines += ["\t".join([str(key), *(str(figure(stats, name)) for name, _ in fields)])
+                      for key, stats in self.ordered()]
             text = "\n".join(lines)
         self.clipboard_clear()
         self.clipboard_append(text)

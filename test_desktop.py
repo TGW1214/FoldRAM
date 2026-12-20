@@ -4,6 +4,7 @@ import gc
 import importlib.machinery
 import importlib.util
 import random
+import statistics
 import tempfile
 import time
 import unittest
@@ -254,6 +255,11 @@ class QueryWindowTests(WindowCase):
         window = self.open(HERE / "sales.frq")
         self.assertEqual((window.result["count"], window.result["dot"]), (917861, 10842781989))
         self.assertTrue(window.single[0].winfo_manager())
+        where = [("store", ">=", 8), ("units", ">=", -2)]
+        with Table(HERE / "sales.frq") as table:
+            median = table.quantile("price", 0.5, where=where)
+        self.assertEqual(window.values["median"].get(), f"{median:,}")
+        self.assertEqual(window.values["mean"].get(), f"{window.result['sum'] / 917861:,.2f}")
         window.grouped.set(True)
         window.by.set("store")
         window.changed()
@@ -266,7 +272,8 @@ class QueryWindowTests(WindowCase):
         self.assertEqual(window.result, expected)
         rows = [window.table.item(item, "values") for item in window.table.get_children()]
         self.assertEqual(len(rows), 56)
-        self.assertEqual(rows[0][:3], ("8", f"{expected[8]['count']:,}", f"{expected[8]['sum']:,}"))
+        mean = expected[8]["sum"] / expected[8]["count"]
+        self.assertEqual(rows[0][:4], ("8", f"{expected[8]['count']:,}", f"{expected[8]['sum']:,}", f"{mean:,.2f}"))
         self.assertTrue(window.groups.winfo_manager())
         self.assertFalse(window.single[0].winfo_manager())
         # Capture the text instead of replacing what the person has on the clipboard.
@@ -274,8 +281,23 @@ class QueryWindowTests(WindowCase):
             window.copy()
         copied = paste.call_args.args[0].splitlines()
         self.assertEqual(copied[0].split("\t")[0], "store")
-        self.assertEqual(copied[1].split("\t"), ["8", *map(str, expected[8].values())])
+        count, total, low, high, dot = expected[8].values()
+        self.assertEqual(copied[0].split("\t")[1:], ["該当行数", "合計", "平均", "最小値", "最大値", "積和"])
+        self.assertEqual(copied[1].split("\t"), ["8", *map(str, (count, total, mean, low, high, dot))])
         self.assertEqual(len(copied), 57)
+        # A heading sorts by its column, largest first. A second click reverses the order.
+        largest = max(expected, key=lambda key: expected[key]["sum"])
+        smallest = min(expected, key=lambda key: expected[key]["sum"])
+        for first in (largest, smallest):
+            window.sort_by("sum")
+            top = window.table.item(window.table.get_children()[0], "values")
+            self.assertEqual(top[0], str(first))
+        with patch.object(window, "clipboard_clear"), patch.object(window, "clipboard_append") as paste:
+            window.copy()
+        self.assertEqual(paste.call_args.args[0].splitlines()[1].split("\t")[0], str(smallest))
+        self.assertIn("▲", window.table.heading("sum", "text"))
+        window.sort_by("key")
+        self.assertEqual(window.table.item(window.table.get_children()[0], "values")[0], "8")
         # Back to a single total, without the table.
         window.grouped.set(False)
         window.changed()
@@ -283,6 +305,40 @@ class QueryWindowTests(WindowCase):
         self.pump(lambda: window.busy)
         self.assertEqual(window.result["count"], 917861)
         self.assertFalse(window.groups.winfo_manager())
+        self.assertEqual(self.dialogs, [])
+
+    def test_list_filter_median_and_export_of_selected_rows(self):
+        from foldquery import build_rows
+        path = self.folder / "店.frq"
+        rows = [(i % 7, (i * 37) % 101, i) for i in range(3000)]
+        build_rows(path, ("store", "price", "id"), rows)
+        window = self.open(path)
+        window.column.set("price")
+        window.enabled[1].set(True)
+        name, op, value, _ = window.filters[0]
+        name.set("store")
+        op.set("in")
+        value.set("1, 3 5")
+        window.calculate()
+        self.pump(lambda: window.busy)
+        chosen = [row for row in rows if row[0] in (1, 3, 5)]
+        prices = [row[1] for row in chosen]
+        self.assertEqual((window.result["count"], window.result["median"]),
+                         (len(chosen), statistics.median_low(prices)))
+        self.assertEqual(window.values["mean"].get(), f"{sum(prices) / len(prices):,.2f}")
+        self.assertEqual(window.values["median"].get(), f"{statistics.median_low(prices):,}")
+        target = self.folder / "選択.csv"
+        with patch.object(self.ui.filedialog, "asksaveasfilename", return_value=str(target)):
+            window.export_selected()
+        self.pump(lambda: window.busy)
+        lines = target.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines[0], "store,price,id")
+        self.assertEqual(lines[1:], [",".join(map(str, row)) for row in chosen])
+        # Text that is not a number stops before any work starts.
+        value.set("1, x")
+        window.calculate()
+        self.assertFalse(window.busy)
+        self.assertIn("整数", window.status.get())
         self.assertEqual(self.dialogs, [])
 
     def test_too_many_groups_is_explained(self):

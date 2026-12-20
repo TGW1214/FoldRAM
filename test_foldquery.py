@@ -2,12 +2,15 @@
 
 import csv
 import json
+import math
 import operator
 import random
+import statistics
 import subprocess
 import sys
 import tempfile
 import unittest
+from fractions import Fraction
 from pathlib import Path
 from unittest.mock import patch
 
@@ -19,10 +22,12 @@ from foldquery import BLOCK_ROWS, Table, build, build_rows
 LOW, HIGH = -(1 << 63), (1 << 63) - 1
 OPS = {"==": operator.eq, "!=": operator.ne, "<": operator.lt,
        "<=": operator.le, ">": operator.gt, ">=": operator.ge}
+TESTS = dict(OPS, **{"in": lambda cell, values: cell in values,
+                     "not in": lambda cell, values: cell not in values})
 
 
 def reference(columns, rows, column, where, multiply):
-    tests = [(columns.index(k), OPS[op], v) for k, op, v in where]
+    tests = [(columns.index(k), TESTS[op], v) for k, op, v in where]
     selected = [row for row in rows if all(op(row[i], v) for i, op, v in tests)]
     i = columns.index(column)
     values = [row[i] for row in selected]
@@ -34,8 +39,13 @@ def reference(columns, rows, column, where, multiply):
     return result
 
 
+def reference_rows(columns, rows, where):
+    tests = [(columns.index(k), TESTS[op], v) for k, op, v in where]
+    return [row for row in rows if all(op(row[i], v) for i, op, v in tests)]
+
+
 def reference_groups(columns, rows, by, column, where, multiply):
-    tests = [(columns.index(k), OPS[op], v) for k, op, v in where]
+    tests = [(columns.index(k), TESTS[op], v) for k, op, v in where]
     g = columns.index(by)
     groups = {}
     for row in rows:
@@ -127,6 +137,122 @@ class QueryTests(unittest.TestCase):
         self.assertEqual([group["key"] for group in actual["groups"]], [-1, 0, 1, 2])
         failed = subprocess.run([*cmd, "--group-limit", "2"], capture_output=True)
         self.assertNotEqual(failed.returncode, 0)
+
+    def test_quantiles_match_sorted_rows(self):
+        rng = random.Random(1220)
+        cols = ("id", "price", "shift", "wide", "skew")
+        rows = [(i, rng.randrange(-341, 700), -6, rng.choice((LOW, -1, 0, HIGH)),
+                 (i // 9000) * 1000 + rng.randrange(40)) for i in range(BLOCK_ROWS + 1027)]
+        build_rows(self.frq, cols, iter(rows))
+        shares = [0, "0.001", 0.1, 0.25, Fraction(1, 3), 0.5, 0.75, "0.999", 1]
+        cases = [("price", []), ("price", [("id", ">=", BLOCK_ROWS - 2)]), ("id", [("price", "<", 0)]),
+                 ("shift", []), ("wide", [("price", ">=", 0)]), ("wide", []), ("skew", []),
+                 ("skew", [("id", "in", [3, 70000, 66000])]), ("price", [("price", "==", 12)]),
+                 ("id", [("id", "<", 1)]), ("price", [("id", "<", 0)])]
+        for budget in (foldquery.DEFAULT_CACHE, 0):
+            with Table(self.frq, budget) as t:
+                for column, where in cases:
+                    values = sorted(row[cols.index(column)] for row in reference_rows(cols, rows, where))
+                    expected = [values[max(math.ceil(Fraction(str(share)) * len(values)), 1) - 1]
+                                if values else None for share in shares]
+                    with self.subTest(cache=budget, column=column, where=where):
+                        self.assertEqual(t.quantile(column, shares, where=where), expected)
+                        self.assertEqual(t.quantile(column, 0.5, where=where),
+                                         statistics.median_low(values) if values else None)
+                self.assertLessEqual(t.stats()["plane_bytes"], budget)
+        with Table(self.frq) as t:
+            self.assertEqual(t.quantile("price", []), [])
+            for share in (-0.1, 1.5, "x", None, float("nan"), [0.5, 2]):
+                with self.subTest(share=share), self.assertRaises(ValueError):
+                    t.quantile("price", share)
+            for column, where in (("missing", ()), ("price", [("id", "like", 1)])):
+                with self.assertRaises(ValueError):
+                    t.quantile(column, 0.5, where=where)
+        with self.assertRaises(ValueError):
+            t.quantile("price", 0.5)
+
+    def test_filtered_rows_and_export(self):
+        rng = random.Random(7)
+        cols = ("id", "store", "constant")
+        rows = [(i, rng.randrange(-3, 9), 5) for i in range(2 * BLOCK_ROWS + 77)]
+        build_rows(self.frq, cols, iter(rows))
+        cases = [[], [("store", "==", 4)], [("id", ">=", BLOCK_ROWS), ("id", "<", BLOCK_ROWS + 9)],
+                 [("id", "<", 0)], [("constant", "==", 5)], [("constant", "in", [1, 2])],
+                 [("constant", "not in", [5])], [("constant", "in", (5, 6))],
+                 [("store", "in", [8, -3, 40]), ("id", ">", 100)], [("store", "not in", [0, 1, 2, 3])],
+                 [("id", "in", {0, BLOCK_ROWS - 1, BLOCK_ROWS, 2 * BLOCK_ROWS + 76, 10**12})],
+                 [("store", "not in", list(range(-3, 9)))], [("store", "in", list(range(-3, 9)))],
+                 [("store", "in", [])], [("store", "not in", [])]]
+        with Table(self.frq) as t:
+            for where in cases:
+                with self.subTest(where=where):
+                    self.assertEqual(list(t.rows(where)), reference_rows(cols, rows, where))
+            # A block without a matching row is never decoded.
+            with patch.object(foldquery, "_expand", wraps=foldquery._expand) as expand:
+                self.assertEqual(len(list(t.rows(cases[2]))), 9)
+            self.assertEqual(expand.call_count, len(cols))
+            where = [("store", "in", [8, -3]), ("id", ">=", BLOCK_ROWS - 5)]
+            t.export(self.out, where)
+            with self.out.open(newline="", encoding="utf-8") as f:
+                exported = list(csv.reader(f))
+            self.assertEqual(exported[0], list(cols))
+            self.assertEqual([tuple(map(int, row)) for row in exported[1:]],
+                             reference_rows(cols, rows, where))
+            self.out.unlink()
+            for bad in ([("missing", "==", 1)], [("store", "in", 3)], [("store", "in", [1.5])],
+                        [("store", "not in", "12")], [("store", "like", 1)]):
+                with self.subTest(where=bad):
+                    with self.assertRaises(ValueError):
+                        t.export(self.out, bad)
+                    self.assertFalse(self.out.exists())
+                    with self.assertRaises(ValueError):
+                        list(t.rows(bad))
+
+    def test_lists_of_values_filter_like_the_row_oracle_in_both_engines(self):
+        rng = random.Random(31)
+        cols = ("id", "store", "units", "price")
+        rows = [(i, rng.randrange(-3, 9), rng.randrange(5), rng.randrange(-341, 700))
+                for i in range(BLOCK_ROWS + 1027)]
+        build_rows(self.frq, cols, iter(rows))
+        cases = [[("store", "in", [1, 5, 8])], [("store", "not in", [1, 5, 8]), ("units", ">=", 2)],
+                 [("store", "in", [4])], [("store", "not in", [4])], [("store", "in", [100, -100])],
+                 [("price", "in", list(range(-341, 700, 7))), ("store", "in", [0, 2])],
+                 [("id", "in", [BLOCK_ROWS + 5, 3]), ("units", "not in", [9])],
+                 [("id", "not in", frozenset(range(0, BLOCK_ROWS + 1027, 2)))]]
+        for engine in (foldquery.native, None):
+            with patch.object(foldquery, "native", engine), Table(self.frq) as t:
+                for where in cases:
+                    with self.subTest(native=bool(engine), where=where):
+                        self.check(t, rows, "price", where, "units")
+                        self.check_groups(t, rows, "store", "price", where, "units")
+
+    def test_quantile_and_filtered_export_cli(self):
+        columns = ("store", "price")
+        rows = [(i % 5, (i * 37) % 101) for i in range(500)]
+        build_rows(self.frq, columns, rows)
+        base = [sys.executable, "-B", foldquery.__file__]
+        actual = json.loads(subprocess.check_output(
+            [*base, "query", self.frq, "price", "--where", "store", "in", "1,3",
+             "--quantile", "0.5", "--quantile", "0.9"]))
+        values = sorted(price for store, price in rows if store in (1, 3))
+        self.assertEqual(actual["count"], len(values))
+        self.assertEqual(actual["quantiles"], {"0.5": statistics.median_low(values),
+                                               "0.9": values[math.ceil(Fraction(9, 10) * len(values)) - 1]})
+        grouped = json.loads(subprocess.check_output(
+            [*base, "query", self.frq, "price", "--group-by", "store", "--quantile", "0.5"]))
+        self.assertEqual(len(grouped["groups"]), 5)
+        for group in grouped["groups"]:
+            values = [price for store, price in rows if store == group["key"]]
+            self.assertEqual(group["quantiles"], {"0.5": statistics.median_low(values)})
+        subprocess.check_call([*base, "export", self.frq, self.out, "--where", "store", "not in", "0,1,2",
+                               "--where", "price", "<", "50"])
+        with self.out.open(newline="", encoding="utf-8") as f:
+            exported = list(csv.reader(f))
+        self.assertEqual([tuple(map(int, row)) for row in exported[1:]],
+                         [row for row in rows if row[0] not in (0, 1, 2) and row[1] < 50])
+        for extra in (["--quantile", "2"], ["--where", "store", "in", "1,x"]):
+            failed = subprocess.run([*base, "query", self.frq, "price", *extra], capture_output=True)
+            self.assertNotEqual(failed.returncode, 0)
 
     def test_decoded_planes_are_reused_within_the_budget(self):
         rows = [(i % 97, i % 5 - 2, i) for i in range(BLOCK_ROWS + 77)]

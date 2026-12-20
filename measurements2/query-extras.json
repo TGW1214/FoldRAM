@@ -1,0 +1,360 @@
+{
+  "date": "2026-12-20",
+  "python": "3.14.6",
+  "os": "Windows-11-10.0.26300-SP0",
+  "processor": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+  "logical_processors": 28,
+  "trials": 7,
+  "table": "sales.frq",
+  "measured_sha256": {
+    "foldquery.py": "285bca7dac5468d4885be1d0c0272f945063898c038b41c75cf39398059cdf77"
+  },
+  "methodology": [
+    "Fresh process per sample, alternating the two engines. The table is opened and queried once before timing.",
+    "total: count, sum, least and greatest price of the rows with units >= 1. Median of 21 runs.",
+    "median: quantile(price, 0.5) for the same rows. quartiles: three positions in one call. Median of 21 and 7 runs.",
+    "median_from_rows: rebuild every row, keep those with units >= 1 in Python and sort the prices. Median of 3 runs.",
+    "in_list: totals for store in (3, 5, 8). three_queries: the same from one equality query per store. 21 runs.",
+    "export_selected: CSV of the rows of store 7. export_all: CSV of every row. Median of 3 runs."
+  ],
+  "cases": {
+    "pure": {
+      "total_ms": 2.02,
+      "median_ms": 8.241,
+      "quartiles_ms": 23.172,
+      "median_from_rows_ms": 464.261,
+      "in_list_ms": 1.823,
+      "three_queries_ms": 5.796,
+      "export_selected_ms": 63.743,
+      "export_all_ms": 661.031,
+      "rows": 1048576,
+      "selected_rows": 852450,
+      "median": 2146,
+      "quartiles": [
+        1122,
+        2146,
+        3169
+      ],
+      "listed_rows": 48839,
+      "exported_rows": 16254,
+      "samples": [
+        {
+          "native": false,
+          "rows": 1048576,
+          "total_ms": 2.02,
+          "median_ms": 8.261,
+          "quartiles_ms": 19.984,
+          "median_from_rows_ms": 430.955,
+          "selected_rows": 852450,
+          "median": 2146,
+          "quartiles": [
+            1122,
+            2146,
+            3169
+          ],
+          "in_list_ms": 1.557,
+          "three_queries_ms": 4.856,
+          "listed_rows": 48839,
+          "export_selected_ms": 71.734,
+          "export_all_ms": 710.947,
+          "exported_rows": 16254
+        },
+        {
+          "native": false,
+          "rows": 1048576,
+          "total_ms": 2.456,
+          "median_ms": 7.753,
+          "quartiles_ms": 23.648,
+          "median_from_rows_ms": 464.261,
+          "selected_rows": 852450,
+          "median": 2146,
+          "quartiles": [
+            1122,
+            2146,
+            3169
+          ],
+          "in_list_ms": 3.312,
+          "three_queries_ms": 6.463,
+          "listed_rows": 48839,
+          "export_selected_ms": 72.302,
+          "export_all_ms": 684.672,
+          "exported_rows": 16254
+        },
+        {
+          "native": false,
+          "rows": 1048576,
+          "total_ms": 2.154,
+          "median_ms": 8.241,
+          "quartiles_ms": 15.6,
+          "median_from_rows_ms": 488.996,
+          "selected_rows": 852450,
+          "median": 2146,
+          "quartiles": [
+            1122,
+            2146,
+            3169
+          ],
+          "in_list_ms": 2.448,
+          "three_queries_ms": 5.796,
+          "listed_rows": 48839,
+          "export_selected_ms": 76.232,
+          "export_all_ms": 661.031,
+          "exported_rows": 16254
+        },
+        {
+          "native": false,
+          "rows": 1048576,
+          "total_ms": 1.645,
+          "median_ms": 7.307,
+          "quartiles_ms": 18.374,
+          "median_from_rows_ms": 445.717,
+          "selected_rows": 852450,
+          "median": 2146,
+          "quartiles": [
+            1122,
+            2146,
+            3169
+          ],
+          "in_list_ms": 1.543,
+          "three_queries_ms": 4.195,
+          "listed_rows": 48839,
+          "export_selected_ms": 63.743,
+          "export_all_ms": 658.324,
+          "exported_rows": 16254
+        },
+        {
+          "native": false,
+          "rows": 1048576,
+          "total_ms": 1.766,
+          "median_ms": 8.097,
+          "quartiles_ms": 23.172,
+          "median_from_rows_ms": 471.079,
+          "selected_rows": 852450,
+          "median": 2146,
+          "quartiles": [
+            1122,
+            2146,
+            3169
+          ],
+          "in_list_ms": 1.658,
+          "three_queries_ms": 4.449,
+          "listed_rows": 48839,
+          "export_selected_ms": 57.046,
+          "export_all_ms": 653.875,
+          "exported_rows": 16254
+        },
+        {
+          "native": false,
+          "rows": 1048576,
+          "total_ms": 1.453,
+          "median_ms": 8.305,
+          "quartiles_ms": 23.844,
+          "median_from_rows_ms": 457.009,
+          "selected_rows": 852450,
+          "median": 2146,
+          "quartiles": [
+            1122,
+            2146,
+            3169
+          ],
+          "in_list_ms": 1.823,
+          "three_queries_ms": 6.127,
+          "listed_rows": 48839,
+          "export_selected_ms": 63.587,
+          "export_all_ms": 656.461,
+          "exported_rows": 16254
+        },
+        {
+          "native": false,
+          "rows": 1048576,
+          "total_ms": 2.054,
+          "median_ms": 8.483,
+          "quartiles_ms": 25.357,
+          "median_from_rows_ms": 486.755,
+          "selected_rows": 852450,
+          "median": 2146,
+          "quartiles": [
+            1122,
+            2146,
+            3169
+          ],
+          "in_list_ms": 2.13,
+          "three_queries_ms": 5.971,
+          "listed_rows": 48839,
+          "export_selected_ms": 60.241,
+          "export_all_ms": 694.039,
+          "exported_rows": 16254
+        }
+      ]
+    },
+    "native": {
+      "total_ms": 0.198,
+      "median_ms": 8.412,
+      "quartiles_ms": 23.093,
+      "median_from_rows_ms": 452.776,
+      "in_list_ms": 1.828,
+      "three_queries_ms": 0.707,
+      "export_selected_ms": 64.066,
+      "export_all_ms": 648.977,
+      "rows": 1048576,
+      "selected_rows": 852450,
+      "median": 2146,
+      "quartiles": [
+        1122,
+        2146,
+        3169
+      ],
+      "listed_rows": 48839,
+      "exported_rows": 16254,
+      "samples": [
+        {
+          "native": true,
+          "rows": 1048576,
+          "total_ms": 0.197,
+          "median_ms": 9.982,
+          "quartiles_ms": 21.33,
+          "median_from_rows_ms": 435.988,
+          "selected_rows": 852450,
+          "median": 2146,
+          "quartiles": [
+            1122,
+            2146,
+            3169
+          ],
+          "in_list_ms": 1.437,
+          "three_queries_ms": 0.707,
+          "listed_rows": 48839,
+          "export_selected_ms": 55.194,
+          "export_all_ms": 679.082,
+          "exported_rows": 16254
+        },
+        {
+          "native": true,
+          "rows": 1048576,
+          "total_ms": 0.235,
+          "median_ms": 8.412,
+          "quartiles_ms": 23.093,
+          "median_from_rows_ms": 452.776,
+          "selected_rows": 852450,
+          "median": 2146,
+          "quartiles": [
+            1122,
+            2146,
+            3169
+          ],
+          "in_list_ms": 2.257,
+          "three_queries_ms": 0.85,
+          "listed_rows": 48839,
+          "export_selected_ms": 64.066,
+          "export_all_ms": 648.977,
+          "exported_rows": 16254
+        },
+        {
+          "native": true,
+          "rows": 1048576,
+          "total_ms": 0.198,
+          "median_ms": 8.094,
+          "quartiles_ms": 25.667,
+          "median_from_rows_ms": 425.534,
+          "selected_rows": 852450,
+          "median": 2146,
+          "quartiles": [
+            1122,
+            2146,
+            3169
+          ],
+          "in_list_ms": 1.533,
+          "three_queries_ms": 0.633,
+          "listed_rows": 48839,
+          "export_selected_ms": 55.663,
+          "export_all_ms": 611.955,
+          "exported_rows": 16254
+        },
+        {
+          "native": true,
+          "rows": 1048576,
+          "total_ms": 0.328,
+          "median_ms": 8.444,
+          "quartiles_ms": 23.417,
+          "median_from_rows_ms": 496.658,
+          "selected_rows": 852450,
+          "median": 2146,
+          "quartiles": [
+            1122,
+            2146,
+            3169
+          ],
+          "in_list_ms": 3.068,
+          "three_queries_ms": 0.959,
+          "listed_rows": 48839,
+          "export_selected_ms": 65.219,
+          "export_all_ms": 729.606,
+          "exported_rows": 16254
+        },
+        {
+          "native": true,
+          "rows": 1048576,
+          "total_ms": 0.185,
+          "median_ms": 8.102,
+          "quartiles_ms": 22.602,
+          "median_from_rows_ms": 443.24,
+          "selected_rows": 852450,
+          "median": 2146,
+          "quartiles": [
+            1122,
+            2146,
+            3169
+          ],
+          "in_list_ms": 1.828,
+          "three_queries_ms": 0.613,
+          "listed_rows": 48839,
+          "export_selected_ms": 59.49,
+          "export_all_ms": 616.726,
+          "exported_rows": 16254
+        },
+        {
+          "native": true,
+          "rows": 1048576,
+          "total_ms": 0.188,
+          "median_ms": 7.958,
+          "quartiles_ms": 19.526,
+          "median_from_rows_ms": 475.099,
+          "selected_rows": 852450,
+          "median": 2146,
+          "quartiles": [
+            1122,
+            2146,
+            3169
+          ],
+          "in_list_ms": 1.869,
+          "three_queries_ms": 0.909,
+          "listed_rows": 48839,
+          "export_selected_ms": 65.973,
+          "export_all_ms": 642.597,
+          "exported_rows": 16254
+        },
+        {
+          "native": true,
+          "rows": 1048576,
+          "total_ms": 0.202,
+          "median_ms": 9.473,
+          "quartiles_ms": 24.967,
+          "median_from_rows_ms": 468.426,
+          "selected_rows": 852450,
+          "median": 2146,
+          "quartiles": [
+            1122,
+            2146,
+            3169
+          ],
+          "in_list_ms": 1.367,
+          "three_queries_ms": 0.626,
+          "listed_rows": 48839,
+          "export_selected_ms": 68.647,
+          "export_all_ms": 680.723,
+          "exported_rows": 16254
+        }
+      ]
+    }
+  }
+}
