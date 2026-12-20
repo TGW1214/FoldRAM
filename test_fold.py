@@ -92,6 +92,44 @@ class FoldTests(unittest.TestCase):
             self.assertEqual(archive.count(pattern), 1)
             self.assertEqual(archive.count(pattern + b"!"), 0)
 
+    def test_front_to_back_read_decodes_each_page_once(self):
+        # Sorted storage scatters consecutive lines over every dictionary page.
+        rng = random.Random(1219)
+        lines = [b"%06d %s\n" % (n, rng.randbytes(48).hex().encode()) for n in range(9000)]
+        rng.shuffle(lines)
+        data = b"".join(lines)
+        self.encode(data)
+        with Archive(self.packed) as archive:
+            pages = len(archive.pages)
+            self.assertGreater(pages, 12)
+            self.assertEqual(b"".join(archive.chunks()), data)
+            self.assertEqual(archive.stats()["page_reads"], pages)
+            self.assertEqual(archive.count(lines[77][:20]), 1)
+            self.assertEqual(archive.stats()["page_reads"], pages)
+        unpack(self.packed, self.restored)
+        self.assertEqual(self.restored.read_bytes(), data)
+        # A budget below the original eight pages still returns the same bytes.
+        with Archive(self.packed, cache_bytes=0) as archive:
+            self.assertEqual(archive.stats()["cache_pages"], 8)
+            self.assertEqual(b"".join(archive.chunks()), data)
+            self.assertGreater(archive.stats()["page_reads"], pages)
+        for budget in (-1, 1.5, None):
+            with self.assertRaises(ValueError):
+                Archive(self.packed, cache_bytes=budget)
+
+    def test_sparse_hits_are_assigned_to_their_own_line(self):
+        # The unterminated last line sorts before other lines in its page, so a
+        # page-wide search sees "xy" + "zq..." joined although no "yz" exists.
+        rng = random.Random(907)
+        body = [b"zq%04d %s\n" % (n, bytes(rng.choices(b"abcd", k=n % 23))) for n in range(400)]
+        data = b"".join(body) * 3 + b"zq0007 tail\n" * 5 + b"xy"
+        patterns = [b"yz", b"xy", b"y", b"zq0007", b"q0007 t", b"aa", b"abab", b"0399 ", b"d\n"]
+        self.check_data(data, patterns)
+        with Archive(self.packed) as archive:
+            self.assertTrue(archive.line_aligned)
+            self.assertEqual(archive.count(b"yz"), 0)
+            self.assertEqual(archive.count(b"zq0007 tail"), 5)
+
     def test_invalid_ranges_and_empty_pattern(self):
         self.encode(b"abc")
         with Archive(self.packed) as archive:

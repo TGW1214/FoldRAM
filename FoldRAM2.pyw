@@ -36,6 +36,34 @@ def unused(path):
     return path
 
 
+class Cancelled(Exception):
+    """Raised inside the worker when the user stops a long operation."""
+
+
+NO_PARTIAL = "作りかけのファイルは残していません。"
+
+
+class Meter:
+    """Progress of one long operation. The worker reports, the window reads and may stop it."""
+
+    def __init__(self, note=""):
+        self.done = self.total = 0
+        self.stop = False
+        self.note = note
+        self.started = perf_counter_ns()
+
+    def __call__(self, done, total):
+        if self.stop:
+            raise Cancelled("処理を中止しました。" + self.note)
+        self.done, self.total = done, total
+
+    def summary(self):
+        seconds = max((perf_counter_ns() - self.started) / 1e9, 1e-9)
+        share = self.done / self.total if self.total else 0
+        return share, (f"{share:.0%}   ·   {amount(self.done)} / {amount(self.total)}"
+                       f"   ·   {self.done / MIB / seconds:,.0f} MiB/秒")
+
+
 def archive_type(path, low_memory=False):
     if path.suffix.lower() == ".frx":
         from foldfast import Image
@@ -93,7 +121,7 @@ class Reader:
     store = None
     server = None
 
-    def open(self, path, budget, source=None, block_kib=0, low_memory=False):
+    def open(self, path, budget, source=None, block_kib=0, low_memory=False, progress=None):
         if sys.version_info < (3, 14):
             raise RuntimeError("Python 3.14 以降で起動してください。")
         archive = archive_type(path, low_memory)
@@ -102,10 +130,10 @@ class Reader:
             start = perf_counter_ns()
             if block_kib:
                 from foldram import create
-                create(source, unused(path), block_size=block_kib * 1024)
+                create(source, unused(path), block_size=block_kib * 1024, progress=progress)
             else:
                 from foldfast import build
-                build(source, unused(path))
+                build(source, unused(path), progress=progress)
             built_ms = (perf_counter_ns() - start) / 1e6
         new = archive(path, cache_bytes=budget)
         try:
@@ -152,12 +180,12 @@ class Reader:
         finally:
             self.scanned += self.store.stats()["disk_reads"] - before
 
-    def verify(self):
-        digest = self.scan(self.store.verify)
+    def verify(self, progress=None):
+        digest = self.scan(self.store.verify, progress)
         return f"検証済み    SHA-256   {digest}", self.stats()
 
-    def export(self, path):
-        self.scan(self.store.export, unused(path))
+    def export(self, path, progress=None):
+        self.scan(self.store.export, unused(path), progress)
         return f"復元先   {path}", self.stats()
 
     def close(self):
@@ -222,7 +250,8 @@ class Desktop:
         bar = self.row(1)
         self.button(bar, "閉じる", lambda: self.run("閉じています", self.reader.close, self.closed), side="right")
         self.button(bar, "別名で復元…", self.export, side="right")
-        self.button(bar, "検証", lambda: self.run("検証中", self.reader.verify, self.report), side="right")
+        self.button(bar, "検証", lambda: self.run("検証中", self.reader.verify, self.report, track=True),
+                    side="right")
         self.button(bar, "速度比較", self.compare, side="right").configure(style="Go.TButton")
         self.kind = self.label(bar, "未選択", 10, ACCENT)
         self.kind.pack(side="left", padx=(0, 10))
@@ -275,9 +304,13 @@ class Desktop:
         self.local = ttk.Entry(transfer, textvariable=self.url, state="readonly", font=("Consolas", 10))
         self.hint = self.label(transfer, "配信中だけ、このPCの別アプリから読み出せます。")
         self.hint.pack(side="left", fill="x", expand=True)
-        self.progress = ttk.Progressbar(root, mode="indeterminate")
-        self.progress.grid(row=6, column=0, sticky="ew", padx=18)
-        self.progress.grid_remove()
+        self.working = tk.Frame(root, bg="white")
+        self.working.grid(row=6, column=0, sticky="ew", padx=18)
+        self.working.grid_remove()
+        self.meter = None
+        self.stopper = ttk.Button(self.working, text="中止", command=self.cancel)
+        self.progress = ttk.Progressbar(self.working, mode="indeterminate")
+        self.progress.pack(side="left", fill="x", expand=True)
         ttk.Entry(root, textvariable=self.status, state="readonly", font=(UI, 10)).grid(
             row=7, sticky="ew", padx=18, pady=(8, 14))
         self.enable()
@@ -316,23 +349,43 @@ class Desktop:
         if self.start + LENGTH >= self.size:
             self.next.configure(state="disabled")
 
-    def run(self, message, job, success, *args):
+    def run(self, message, job, success, *args, track=False):
+        """Run a job on the worker. A tracked job reports to a Meter and can be stopped.
+
+        Pass track=True, or the sentence to add when the user stops the job.
+        """
         if self.busy or self.closing:
             return
         self.busy = True
         self.enable()
         self.status.set(message + "…")
-        self.progress.grid()
-        self.progress.start(18)
-        future = self.pool.submit(job, *args)
+        meter = self.meter = Meter(track if isinstance(track, str) else "") if track else None
+        if meter:
+            self.progress.configure(mode="determinate", maximum=1, value=0)
+            self.stopper.configure(state="normal")
+            self.stopper.pack(side="right", padx=(8, 0))
+            future = self.pool.submit(job, *args, progress=meter)
+        else:
+            # start() moves the bar one unit per tick, so a range of 1 left by a
+            # tracked job would make it jump from end to end.
+            self.progress.configure(mode="indeterminate", maximum=100)
+            self.progress.start(18)
+            future = self.pool.submit(job, *args)
+        self.working.grid()
 
         def poll():
             if not future.done():
+                if meter and meter.total and not meter.stop:
+                    share, detail = meter.summary()
+                    self.progress.configure(value=share)
+                    self.status.set(f"{message}…   {detail}")
                 self.root.after(35, poll)
                 return
             self.progress.stop()
-            self.progress.grid_remove()
+            self.stopper.pack_forget()
+            self.working.grid_remove()
             self.busy = False
+            self.meter = None
             if self.closing:
                 self.close()
                 return
@@ -343,15 +396,29 @@ class Desktop:
                     self.limit.set(str(self.active_limit))
                     if self.path.suffix.lower() == ".frx":
                         self.low_memory.set(self.active_low)
-                self.status.set(f"処理に失敗しました。{exc}")
-                messagebox.showerror(TITLE, str(exc), parent=self.root)
+                if isinstance(exc, Cancelled):
+                    self.status.set(str(exc))
+                else:
+                    self.status.set(f"処理に失敗しました。{exc}")
+                    messagebox.showerror(TITLE, str(exc), parent=self.root)
             self.enable()
         self.root.after(35, poll)
+
+    def cancel(self):
+        if self.meter is not None and not self.meter.stop:
+            self.meter.stop = True
+            self.stopper.configure(state="disabled")
+            self.status.set("中止しています…")
 
     def close(self):
         self.closing = True
         if self.busy:
-            self.status.set("処理が終わり次第、終了します。")
+            if self.meter is not None:
+                # Nothing of an unfinished file is kept, so leaving need not wait for it.
+                self.cancel()
+                self.status.set("処理を中止して終了します。")
+            else:
+                self.status.set("処理が終わり次第、終了します。")
             return
         self.busy = True
         self.enable()
@@ -419,7 +486,7 @@ class Desktop:
         path = filedialog.asksaveasfilename(parent=self.root, title="復元するファイルの新しい名前",
             initialfile=Path(name).stem + ".restored" + Path(name).suffix, confirmoverwrite=False)
         if path:
-            self.run("復元中", self.reader.export, self.report, Path(path))
+            self.run("復元中", self.reader.export, self.report, Path(path), track=NO_PARTIAL)
 
     def open_queries(self, path=None):
         from foldquery_ui import QueryWindow
@@ -442,7 +509,8 @@ class Desktop:
             self.run("配信停止中", self.reader.stop, stopped)
             return
         self.run("作成中" if source else "読み込み中", self.reader.open, self.opened,
-                 path, int(self.limit.get()) * MIB, source, FORMATS[self.profile.get()], self.low_memory.get())
+                 path, int(self.limit.get()) * MIB, source, FORMATS[self.profile.get()], self.low_memory.get(),
+                 track=NO_PARTIAL if source else False)
 
     def compare(self):
         if not self.size:

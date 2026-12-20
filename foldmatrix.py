@@ -137,27 +137,39 @@ def _native_forward(payload, images, *, packed=True, threads=1):
     return result
 
 
-def _portable(payload, images):
-    # No unpacking of rows to individual weights. Large Python integers hold
-    # the same packed 1-bit rows used by the native kernel.
+_BRIGHT = bytes(49 if value >= 128 else 48 for value in range(256))  # "1" or "0" per pixel
+
+
+def _prepare(payload):
+    """Parse the packed rows once. No row is unpacked to individual weights.
+
+    Large Python integers hold the same 1-bit rows the native kernel uses. Each
+    hidden row is paired with the largest number of mismatched signs that still
+    fires, last neuron first, so a layer's outputs join into the next input.
+    """
     layers, scale, bias = split_layers(payload)
-    rows = []
-    for (data, t, _), stride in zip(layers, STRIDES):
-        w = [int.from_bytes(data[p:p+stride], "little") for p in range(0, len(data), stride)]
-        rows.append((w, struct.unpack("<1024i", t) if t is not None else None))
-    s, b = struct.unpack("<10f", scale), struct.unpack("<10f", bias)
+    hidden, final = [], []
+    for (data, t, n), stride in zip(layers, STRIDES):
+        rows = [int.from_bytes(data[p:p+stride], "little") for p in range(0, len(data), stride)]
+        if t is None:
+            final = rows
+        else:
+            # n - 2 * mismatches >= threshold  <=>  mismatches <= (n - threshold) // 2
+            limits = [(n - value) // 2 for value in struct.unpack("<1024i", t)]
+            hidden.append(list(zip(rows[::-1], limits[::-1])))
+    return hidden, final, struct.unpack("<10f", scale), struct.unpack("<10f", bias)
+
+
+def _portable(payload, images, prepared=None):
+    hidden, final, s, b = prepared or _prepare(payload)
     result = array("f")
     for p in range(0, len(images), 784):
-        x = sum((v >> 7) << j for j, v in enumerate(images[p:p+784]))
-        for i, (weights, t) in enumerate(rows):
-            n = SHAPE[i]
-            if t is not None:
-                x = sum(1 << j for j, w in enumerate(weights)
-                        if n - 2*(x ^ w).bit_count() >= t[j])
-            else:
-                for j, w in enumerate(weights):
-                    dot = n - 2*(x ^ w).bit_count()
-                    result.append(ct.c_float(dot*s[j]).value + b[j])
+        x = int(images[p:p+784].translate(_BRIGHT)[::-1], 2)
+        for layer in hidden:
+            x = int("".join(["1" if (x ^ w).bit_count() <= most else "0" for w, most in layer]), 2)
+        for j, w in enumerate(final):
+            dot = SHAPE[-2] - 2*(x ^ w).bit_count()
+            result.append(ct.c_float(dot*s[j]).value + b[j])
     return result
 
 
@@ -167,6 +179,7 @@ class Model:
             raise ValueError("Expected 1 to 32 threads")
         self.threads = threads
         self._payload = read_model(path)
+        self._prepared = None
         self.native = not portable and _library() is not None
 
     def scores(self, images):
@@ -178,14 +191,16 @@ class Model:
             raise ValueError("Expected 784 uint8 bytes per image")
         if self.native:
             return _native_forward(payload, images, threads=self.threads)
-        return _portable(payload, images)
+        if self._prepared is None:
+            self._prepared = _prepare(payload)
+        return _portable(payload, images, self._prepared)
 
     def predict(self, images):
         scores = self.scores(images)
         return [scores[i:i+10].tolist() for i in range(0, len(scores), 10)]
 
     def close(self):
-        self._payload = None
+        self._payload = self._prepared = None
 
     def __enter__(self):
         return self

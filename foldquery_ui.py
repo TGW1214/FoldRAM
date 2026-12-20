@@ -6,7 +6,7 @@ from pathlib import Path
 from time import perf_counter_ns
 from tkinter import filedialog, messagebox, ttk
 
-from foldquery import Table, build, native
+from foldquery import Table, TooManyGroups, build, native
 
 
 SAMPLE = Path(__file__).with_name("example.frq")
@@ -37,10 +37,13 @@ class Session:
         self.table = new
         return path, new.columns, new.row_count, size, built_ms
 
-    def query(self, column, where, multiply):
+    def query(self, column, where, multiply, by=None):
         start = perf_counter_ns()
-        result = self.table.query(column, where=where, multiply=multiply)
-        return result, (perf_counter_ns() - start) / 1e6
+        if by is None:
+            result = self.table.query(column, where=where, multiply=multiply)
+        else:
+            result = self.table.group(by, column, where=where, multiply=multiply)
+        return result, (perf_counter_ns() - start) / 1e6, by
 
     def export(self, path):
         self.table.export(path)
@@ -60,12 +63,13 @@ class QueryWindow(tk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.session = Session()
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="FRQ")
-        self.path = self.result = None
+        self.path = self.result = self.result_by = None
         self.busy = self.closing = False
         self.status = tk.StringVar(self, "FRQ を開くか、見出し付きの整数 CSV から作成してください。")
         self.filename = tk.StringVar(self, "ファイル未選択")
         self.summary = tk.StringVar(self)
         self.enabled = [tk.BooleanVar(self) for _ in range(3)]
+        self.grouped = tk.BooleanVar(self)
         self.filters, self.traces = [], []
         self.values = {}
         self.draw()
@@ -123,15 +127,21 @@ class QueryWindow(tk.Toplevel):
         self.checks[0].grid(row=1, column=0, sticky="w", pady=(8, 0))
         self.factor = self.combo(form, 20)
         self.factor.grid(row=1, column=1, sticky="ew", padx=(12, 0), pady=(8, 0))
-        tk.Label(form, text="積和は各行で 2 列を掛けた値の合計です。", fg=MUTED, bg="white",
-                 font=(UI, 9)).grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 16))
+        self.group_check = ttk.Checkbutton(form, text="値ごとに分ける", variable=self.grouped,
+                                           command=self.changed, style="Query.TCheckbutton")
+        self.group_check.grid(row=2, column=0, sticky="w", pady=(8, 0))
+        self.by = self.combo(form, 20)
+        self.by.grid(row=2, column=1, sticky="ew", padx=(12, 0), pady=(8, 0))
+        tk.Label(form, text="積和は各行で 2 列を掛けた値の合計。分ける列は店番号など種類の少ない列向きです。",
+                 fg=MUTED, bg="white", font=(UI, 9)).grid(row=3, column=0, columnspan=2, sticky="w",
+                                                          pady=(4, 16))
         tk.Label(form, text="絞り込み", font=(UI, 11, "bold"), fg=INK, bg="white").grid(
-            row=3, column=0, sticky="w")
+            row=4, column=0, sticky="w")
         tk.Label(form, text="選んだ条件をすべて満たす行", font=(UI, 9), fg=MUTED, bg="white").grid(
-            row=3, column=1, sticky="e")
+            row=4, column=1, sticky="e")
         for i in range(2):
             group = tk.Frame(form, bg="white")
-            group.grid(row=4+i, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+            group.grid(row=5+i, column=0, columnspan=2, sticky="ew", pady=(8, 0))
             check = ttk.Checkbutton(group, variable=self.enabled[i+1], command=self.changed,
                                     style="Query.TCheckbutton")
             check.pack(side="left")
@@ -146,9 +156,9 @@ class QueryWindow(tk.Toplevel):
             entry.pack(side="left", expand=True, fill="x")
             self.filters.append((name, operator, value, entry))
         self.reset_btn = ttk.Button(form, text="条件を解除", command=self.reset)
-        self.reset_btn.grid(row=6, column=0, sticky="w", pady=(18, 0))
+        self.reset_btn.grid(row=7, column=0, sticky="w", pady=(18, 0))
         self.run_btn = ttk.Button(form, text="圧縮したまま集計", command=self.calculate, style="Go.TButton")
-        self.run_btn.grid(row=6, column=1, sticky="ew", padx=(12, 0), pady=(18, 0))
+        self.run_btn.grid(row=7, column=1, sticky="ew", padx=(12, 0), pady=(18, 0))
 
         result = tk.Frame(body, bg=TINT, padx=16, pady=12)
         result.pack(side="left", fill="both", expand=True)
@@ -159,13 +169,33 @@ class QueryWindow(tk.Toplevel):
         self.elapsed.grid(row=0, column=1, sticky="e")
         self.share = ttk.Progressbar(result, style="Query.Horizontal.TProgressbar", maximum=1)
         self.share.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 6))
+        self.single = []
         for i, (key, label) in enumerate(FIELDS, 2):
             result.rowconfigure(i, weight=1)
-            tk.Label(result, text=label, bg=TINT, fg=MUTED, font=(UI, 10)).grid(row=i, column=0, sticky="w")
+            name = tk.Label(result, text=label, bg=TINT, fg=MUTED, font=(UI, 10))
+            name.grid(row=i, column=0, sticky="w")
             value = self.values[key] = tk.StringVar(self, "—")
-            tk.Entry(result, textvariable=value, width=21, font=("Consolas", 13, "bold"),
-                     state="readonly", readonlybackground=TINT, relief="flat",
-                     justify="right", fg=ACCENT if key == "sum" else INK).grid(row=i, column=1, sticky="ew")
+            entry = tk.Entry(result, textvariable=value, width=21, font=("Consolas", 13, "bold"),
+                             state="readonly", readonlybackground=TINT, relief="flat",
+                             justify="right", fg=ACCENT if key == "sum" else INK)
+            entry.grid(row=i, column=1, sticky="ew")
+            self.single += [name, entry]
+        # One row per key. It takes the place of the five totals while grouping.
+        self.groups = tk.Frame(result, bg=TINT)
+        self.groups.grid(row=2, column=0, columnspan=2, rowspan=len(FIELDS), sticky="nsew")
+        self.groups.columnconfigure(0, weight=1)
+        self.groups.rowconfigure(0, weight=1)
+        self.table = ttk.Treeview(self.groups, columns=("key", *(key for key, _ in FIELDS)),
+                                  show="headings", height=6, selectmode="browse")
+        for key, label in (("key", "値"), *FIELDS):
+            self.table.heading(key, text=label, anchor="e")
+            self.table.column(key, anchor="e", stretch=True,
+                              width={"key": 70, "count": 80, "min": 70, "max": 70}.get(key, 120))
+        scroll = ttk.Scrollbar(self.groups, orient="vertical", command=self.table.yview)
+        self.table.configure(yscrollcommand=scroll.set)
+        self.table.grid(row=0, column=0, sticky="nsew")
+        scroll.grid(row=0, column=1, sticky="ns")
+        self.groups.grid_remove()
         self.copy_btn = ttk.Button(result, text="結果をコピー", command=self.copy)
         self.copy_btn.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(10, 0))
 
@@ -185,11 +215,12 @@ class QueryWindow(tk.Toplevel):
             button.configure(state="disabled" if self.busy else "normal")
         if not self.samples:
             self.sample_btn.configure(state="disabled")
-        for widget in (*self.checks, self.export_btn, self.run_btn, self.reset_btn):
+        for widget in (*self.checks, self.group_check, self.export_btn, self.run_btn, self.reset_btn):
             widget.configure(state="normal" if loaded else "disabled")
         self.copy_btn.configure(state="normal" if loaded and self.result else "disabled")
         self.column.configure(state="readonly" if loaded else "disabled")
         self.factor.configure(state="readonly" if loaded and self.enabled[0].get() else "disabled")
+        self.by.configure(state="readonly" if loaded and self.grouped.get() else "disabled")
         for flag, (name, op, _, entry) in zip(self.enabled[1:], self.filters):
             on = loaded and flag.get()
             name.configure(state="readonly" if on else "disabled")
@@ -197,13 +228,29 @@ class QueryWindow(tk.Toplevel):
             entry.configure(state="normal" if on else "disabled")
 
     def changed(self, *_):
-        self.result = None
+        self.result = self.result_by = None
         self.elapsed.configure(text="—")
         self.share.configure(value=0)
         for value in self.values.values():
             value.set("—")
+        self.table.delete(*self.table.get_children())
+        self.view(self.grouped.get())
         self.status.set("「絞り込み」のチェックをすべて外すと、全行を集計します。")
         self.enable()
+
+    def view(self, grouped):
+        """Show either the five totals or the table with one row per key."""
+        if grouped:
+            for widget in self.single:
+                widget.grid_remove()
+            columns = ["key", *(key for key, _ in FIELDS if key != "dot" or self.enabled[0].get())]
+            self.table.configure(displaycolumns=columns)
+            self.table.heading("key", text=self.by.get() or "値")
+            self.groups.grid()
+        else:
+            self.groups.grid_remove()
+            for widget in self.single:
+                widget.grid()
 
     def reset(self):
         for flag in self.enabled[1:]:
@@ -231,8 +278,12 @@ class QueryWindow(tk.Toplevel):
             try:
                 done(future.result())
             except Exception as exc:
-                detail = "出力先にファイルがあります。新しい名前を指定してください。" if isinstance(
-                    exc, FileExistsError) else str(exc)
+                detail = str(exc)
+                if isinstance(exc, FileExistsError):
+                    detail = "出力先にファイルがあります。新しい名前を指定してください。"
+                elif isinstance(exc, TooManyGroups):
+                    detail = (f"値の種類が {exc.limit:,} を超えました。"
+                              "絞り込み条件を足すか、種類の少ない列で分けてください。")
                 self.status.set(f"処理に失敗しました。{detail}")
                 messagebox.showerror("圧縮集計", detail, parent=self)
             self.enable()
@@ -300,10 +351,12 @@ class QueryWindow(tk.Toplevel):
         terrain = path == TERRAIN.absolute() and columns == ("aspect", "slope", "elevation")
         demo = log or sales or terrain
         limits = ("7", "50") if log else ("8", "-2") if sales else ("180", "10")
-        for widget in (self.column, self.factor, *(f[0] for f in self.filters)):
+        for widget in (self.column, self.factor, self.by, *(f[0] for f in self.filters)):
             widget.configure(values=columns)
         self.column.current(2 if demo else 0)
         self.factor.current(0 if log or len(columns) == 1 else 1)
+        self.by.current(1 if log or terrain else 0)
+        self.grouped.set(False)
         self.enabled[0].set(sales)
         for i, (name, op, value, _) in enumerate(self.filters):
             self.enabled[i+1].set(sales or terrain or (log and i == 0))
@@ -328,12 +381,15 @@ class QueryWindow(tk.Toplevel):
                     return
                 where.append((name.get(), op.get(), number))
         factor = self.factor.get() if self.enabled[0].get() else None
+        by = self.by.get() if self.grouped.get() else None
         self.run("圧縮データを集計しています…", self.session.query, self.show_result,
-                 self.column.get(), where, factor)
+                 self.column.get(), where, factor, by)
 
     def show_result(self, output):
-        self.result, ms = output
+        self.result, ms, self.result_by = output
         self.elapsed.configure(text=f"{ms:,.3f} ms")
+        if self.result_by is not None:
+            return self.show_groups()
         count = self.result["count"]
         fraction = count / self.total if self.total else 0
         self.share.configure(value=fraction)
@@ -344,9 +400,30 @@ class QueryWindow(tk.Toplevel):
             len(value.get()) > 21 for value in self.values.values()) else "時間は集計処理のみです。"
         self.status.set(f"該当率 {fraction:.2%}    ·    行を復元せずに集計しました。{hint}")
 
+    def show_groups(self):
+        self.view(True)
+        self.table.heading("key", text=self.result_by)
+        self.table.delete(*self.table.get_children())
+        for key, stats in self.result.items():
+            self.table.insert("", "end", values=(f"{key:,}", *(
+                f"{stats[name]:,}" if stats.get(name) is not None else "—" for name, _ in FIELDS)))
+        count = sum(stats["count"] for stats in self.result.values())
+        fraction = count / self.total if self.total else 0
+        self.share.configure(value=fraction)
+        self.status.set(f"{len(self.result):,} 種類    ·    該当率 {fraction:.2%}    ·    "
+                        "行を復元せずに集計しました。「結果をコピー」で表計算ソフトに貼り付けられます。")
+
     def copy(self):
-        text = "\n".join(f"{label}\t{self.result[key]}" for key, label in FIELDS
-                         if self.result.get(key) is not None)
+        if self.result_by is None:
+            text = "\n".join(f"{label}\t{self.result[key]}" for key, label in FIELDS
+                             if self.result.get(key) is not None)
+        else:
+            with_dot = any("dot" in stats for stats in self.result.values())
+            fields = [(key, label) for key, label in FIELDS if key != "dot" or with_dot]
+            lines = ["\t".join([self.result_by, *(label for _, label in fields)])]
+            lines += ["\t".join([str(key), *(str(stats.get(name, "")) for name, _ in fields)])
+                      for key, stats in self.result.items()]
+            text = "\n".join(lines)
         self.clipboard_clear()
         self.clipboard_append(text)
         self.status.set("集計結果をコピーしました。")

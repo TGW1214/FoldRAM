@@ -95,7 +95,7 @@ with Model("digits.fmx") as net:
     print(max(range(10), key=scores.__getitem__))
 ```
 
-CPUデモと行列積はPython標準ライブラリで使用できます。`foldmatrix_cpu.dll` がないときはPython整数で直接演算します。DLLは実行するCPUに合わせてビルドするため、ソースには含めていません。Windows x64でZig 0.14.1を用意して `.\build_matrix.ps1 -Zig zig.exe` を実行します。GPUの測定にはCUDA対応PyTorchを使いました。
+CPUデモと行列積はPython標準ライブラリで使用できます。`foldmatrix_cpu.dll` がないときはPython整数で直接演算します。この経路の1枚の判定は、このPCで0.57 msです。2026年12月19日の変更前は2.27 msでした。[測定条件](FoldRAM_操作性と標準Pythonの高速化.md)DLLは実行するCPUに合わせてビルドするため、ソースには含めていません。Windows x64でZig 0.14.1を用意して `.\build_matrix.ps1 -Zig zig.exe` を実行します。GPUの測定にはCUDA対応PyTorchを使いました。
 
 ```python
 import torch

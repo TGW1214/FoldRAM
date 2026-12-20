@@ -34,6 +34,16 @@ def reference(columns, rows, column, where, multiply):
     return result
 
 
+def reference_groups(columns, rows, by, column, where, multiply):
+    tests = [(columns.index(k), OPS[op], v) for k, op, v in where]
+    g = columns.index(by)
+    groups = {}
+    for row in rows:
+        if all(op(row[i], v) for i, op, v in tests):
+            groups.setdefault(row[g], []).append(row)
+    return {key: reference(columns, groups[key], column, (), multiply) for key in sorted(groups)}
+
+
 class QueryTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -47,6 +57,145 @@ class QueryTests(unittest.TestCase):
     def check(self, table, rows, column, where=(), multiply=None):
         expected = reference(table.columns, rows, column, where, multiply)
         self.assertEqual(table.query(column, where=where, multiply=multiply), expected)
+
+    def check_groups(self, table, rows, by, column, where=(), multiply=None, **options):
+        expected = reference_groups(table.columns, rows, by, column, where, multiply)
+        actual = table.group(by, column, where=where, multiply=multiply, **options)
+        self.assertEqual(actual, expected)
+        self.assertEqual(list(actual), sorted(actual))
+
+    def test_groups_match_row_oracle_in_both_engines(self):
+        rng = random.Random(1219)
+        cols = ("id", "store", "units", "price", "shift", "wide")
+        rows = [(i, rng.randrange(-3, 9), rng.randrange(5), rng.randrange(-341, 700), -6,
+                 rng.choice((LOW, -1, 0, HIGH))) for i in range(BLOCK_ROWS + 1027)]
+        build_rows(self.frq, cols, iter(rows))
+        cases = [("store", "price", [], None), ("store", "price", [("units", ">=", 2)], "units"),
+                 ("units", "id", [("store", "!=", 0), ("price", "<", 0)], "price"),
+                 ("shift", "price", [("id", ">=", BLOCK_ROWS - 3)], "shift"),
+                 ("wide", "price", [("id", "<", 5000)], "wide"),
+                 ("store", "wide", [("wide", "<=", 0)], "units"),
+                 ("units", "price", [("store", ">", 100)], None),
+                 ("store", "store", [("store", "==", 7), ("units", "==", 4)], "store")]
+        expected = [reference_groups(cols, rows, *case) for case in cases]
+        total = reference(cols, rows, "price", [("store", ">=", 1)], "units")
+        for engine in (foldquery.native, None):
+            for budget in (foldquery.DEFAULT_CACHE, 20000, 0):
+                with patch.object(foldquery, "native", engine), Table(self.frq, budget) as t:
+                    for (by, column, where, factor), groups in zip(cases, expected):
+                        with self.subTest(native=bool(engine), cache=budget, by=by, column=column):
+                            actual = t.group(by, column, where=where, multiply=factor)
+                            self.assertEqual(actual, groups)
+                            self.assertEqual(list(actual), sorted(actual))
+                    self.assertEqual(t.query("price", where=[("store", ">=", 1)], multiply="units"), total)
+                    self.assertLessEqual(t.stats()["plane_bytes"], budget)
+
+    def test_group_limit_and_arguments(self):
+        rows = [(i, i % 3) for i in range(1027)]
+        build_rows(self.frq, ("id", "kind"), rows)
+        with Table(self.frq) as t:
+            self.check_groups(t, rows, "id", "kind", limit=1027)
+            self.check_groups(t, rows, "id", "kind", [("id", "<", 100)], limit=100)
+            self.check_groups(t, rows, "kind", "id", limit=3)
+            for limit in (1, 2, 1026):
+                with self.subTest(limit=limit), self.assertRaisesRegex(ValueError, "groups"):
+                    t.group("id", "kind", limit=limit)
+            with self.assertRaisesRegex(ValueError, "groups"):
+                t.group("kind", "id", limit=2)
+            for limit in (0, -1, 2.5, None):
+                with self.assertRaises(ValueError):
+                    t.group("kind", "id", limit=limit)
+            for by, column, options in (("missing", "id", {}), ("kind", "missing", {}),
+                                        ("kind", "id", dict(multiply="missing")),
+                                        ("kind", "id", dict(where=[("id", "like", 1)]))):
+                with self.assertRaises(ValueError):
+                    t.group(by, column, **options)
+        with self.assertRaises(ValueError):
+            t.group("kind", "id")
+
+    def test_group_cli(self):
+        # Columns named like the statistics must not hide the value of the group.
+        columns = ("count", "value", "dot")
+        rows = [(i % 4 - 1, i, i % 7) for i in range(300)]
+        build_rows(self.frq, columns, rows)
+        cmd = [sys.executable, "-B", foldquery.__file__, "query", self.frq, "value",
+               "--group-by", "count", "--multiply", "dot", "--where", "value", ">=", "10"]
+        expected = reference_groups(columns, rows, "count", "value", [("value", ">=", 10)], "dot")
+        actual = json.loads(subprocess.check_output(cmd))
+        self.assertEqual(actual, dict(by="count", groups=[dict(key=key, **stats)
+                                                          for key, stats in expected.items()]))
+        self.assertEqual([group["key"] for group in actual["groups"]], [-1, 0, 1, 2])
+        failed = subprocess.run([*cmd, "--group-limit", "2"], capture_output=True)
+        self.assertNotEqual(failed.returncode, 0)
+
+    def test_decoded_planes_are_reused_within_the_budget(self):
+        rows = [(i % 97, i % 5 - 2, i) for i in range(BLOCK_ROWS + 77)]
+        build_rows(self.frq, ("a", "b", "c"), rows)
+        with patch.object(foldquery, "native", None):
+            with Table(self.frq) as t:
+                self.check(t, rows, "c", [("a", "<", 50)], "b")
+                first = t.stats()
+                self.assertEqual(first["plane_hits"], 0)
+                self.assertGreater(first["plane_bytes"], 0)
+                self.check(t, rows, "c", [("a", "<", 60)], "b")
+                second = t.stats()
+                self.assertEqual(second["plane_loads"], first["plane_loads"])
+                self.assertGreater(second["plane_hits"], 0)
+            with Table(self.frq, cache_bytes=0) as t:
+                self.check(t, rows, "c", [("a", "<", 50)], "b")
+                self.assertEqual((t.stats()["plane_bytes"], t.stats()["plane_hits"]), (0, 0))
+        for budget in (-1, 1.5, None):
+            with self.assertRaises(ValueError):
+                Table(self.frq, cache_bytes=budget)
+        with self.assertRaises(ValueError):
+            t.stats()
+
+    def test_bad_cell_before_a_record_that_breaks_the_reader_is_reported_first(self):
+        # Reading a block at a time meets the broken record before any cell is
+        # checked. The earlier cell is still the first problem in the file.
+        broken = ('"1"2,3\n', '"never closed,3\n')
+        for packer in (None, foldquery.packer):
+            for tail in broken:
+                with self.subTest(native=bool(packer), tail=tail), patch.object(foldquery, "packer", packer):
+                    self.csv.write_text("a,b\n1,2\nx,1\n5,6\n" + tail, encoding="utf-8", newline="")
+                    with self.assertRaisesRegex(ValueError, "^Expected decimal integers at CSV line 3$"):
+                        build(self.csv, self.frq)
+                    self.assertFalse(self.frq.exists())
+                    self.csv.write_text("a,b\n1,2\n3,4\n5,6\n" + tail, encoding="utf-8", newline="")
+                    with self.assertRaisesRegex(ValueError, "^Invalid CSV at line 5$"):
+                        build(self.csv, self.frq)
+                    self.assertFalse(self.frq.exists())
+        # The same when the reader stops for another reason far into the block.
+        text = b"a,b\n1,2\nx,1\n" + b"5,6\n" * 6000 + b"\xff,1\n"
+        with patch.object(foldquery, "packer", None):
+            self.csv.write_bytes(text)
+            with self.assertRaisesRegex(ValueError, "^Expected decimal integers at CSV line 3$"):
+                build(self.csv, self.frq)
+            self.csv.write_bytes(text.replace(b"x,1", b"7,1"))
+            with self.assertRaises(UnicodeDecodeError):
+                build(self.csv, self.frq)
+            self.assertFalse(self.frq.exists())
+
+    def test_csv_error_reports_the_line_of_the_first_bad_record(self):
+        # Quoted fields may span physical lines, in any newline convention.
+        good = ['1,2\n', '"\n3\n",4\r\n', '" 5\r\n\r\n",6\n', '7,"\r8"\n', '9,10\n']
+        for bad, message in (("x,1\n", "decimal"), ('"1\n_0",2\n', "decimal"), ("1\n", "Row"),
+                             (f"{HIGH + 1},0\n", "Row"), ("1,2,3\n", "Row")):
+            for position in range(len(good) + 1):
+                body = "".join(good[:position]) + bad + "".join(good[position:])
+                self.csv.write_text("a,b\n" + body, encoding="utf-8", newline="")
+                with self.csv.open(encoding="utf-8", newline="") as f:
+                    reader = csv.reader(f, strict=True)
+                    for number, row in enumerate(reader):
+                        if number == position + 1:
+                            line = reader.line_num
+                expected = f"line {line}$" if message == "decimal" else f"Row {position + 1} "
+                for packer in (None, foldquery.packer):
+                    with self.subTest(bad=bad, position=position, native=bool(packer)):
+                        with patch.object(foldquery, "packer", packer):
+                            with self.assertRaisesRegex(ValueError, expected):
+                                build(self.csv, self.frq)
+                        self.assertFalse(self.frq.exists())
 
     def test_header_only(self):
         self.csv.write_text("a,b\n", encoding="utf-8")

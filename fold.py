@@ -4,11 +4,14 @@ import argparse
 import hashlib
 import json
 import struct
+import sys
 import zlib
 from array import array
+from bisect import bisect_right
 from compression import zstd
 from contextlib import contextmanager
 from functools import cached_property, lru_cache
+from itertools import accumulate
 from pathlib import Path
 
 
@@ -16,6 +19,7 @@ MAGIC = b"FOLD002\0"
 PAGE = 65536
 LEAF = 8192
 MAX_INDEX = 128 * 1024**2
+DEFAULT_CACHE = 64 * 1024**2
 HEADER = struct.Struct("<8sQII32s")  # logical size, index sizes, original SHA-256
 COUNTS = struct.Struct("<III")  # pages, unique leaves, concatenation rules
 PAGE_INFO = struct.Struct("<II")  # stored size, CRC32 of raw page
@@ -125,11 +129,17 @@ def _decode(frame, expected):
 class Archive:
     """Read-only. Only the rule index is required to locate any byte."""
 
-    def __init__(self, path):
+    def __init__(self, path, cache_bytes=DEFAULT_CACHE):
+        if not isinstance(cache_bytes, int) or cache_bytes < 0:
+            raise ValueError("Invalid cache budget")
         self.file = Path(path).open("rb")
         try:
             self._load()
-            self._page = lru_cache(maxsize=8)(self._load_page)
+            # Leaves are stored in sorted order, so a front-to-back read visits
+            # the dictionary pages at random. With fewer slots than pages nearly
+            # every line decodes a whole page again. Never go below the original 8.
+            slots = max(8, min(len(self.pages), cache_bytes // PAGE))
+            self._page = lru_cache(maxsize=slots)(self._load_page)
         except BaseException:
             self.file.close()
             raise
@@ -158,37 +168,46 @@ class Archive:
             offset += packed
             pos += PAGE_INFO.size
         _require(offset == total)
+        sizes = array("H", index[pos:pos + LENGTH.size * nleaves])
+        if sys.byteorder != "little":
+            sizes.byteswap()
+        pos += LENGTH.size * nleaves
+        _require(not nleaves or 0 < min(sizes) <= max(sizes) <= LEAF)
+        # Refill the pages as the writer did. A page takes leaves for as long as they fit.
+        ends = list(accumulate(sizes))
         self.page_lengths = []
-        self.leaves, self.rules, self.lengths = [], [], []
-        used = 0
-        for _ in range(nleaves):
-            length, = LENGTH.unpack_from(index, pos)
-            pos += LENGTH.size
-            _require(0 < length <= LEAF)
-            if used + length > PAGE:
-                self.page_lengths.append(used)
-                used = 0
-            self.leaves.append((len(self.page_lengths), used))
-            self.lengths.append(length)
-            used += length
-        if used:
-            self.page_lengths.append(used)
+        numbers, offsets = [], []
+        start = base = 0
+        while start < nleaves:
+            stop = bisect_right(ends, base + PAGE, start)
+            numbers += [len(self.page_lengths)] * (stop - start)
+            offsets.append(0)
+            offsets += [end - base for end in ends[start:stop - 1]]
+            self.page_lengths.append(ends[stop - 1] - base)
+            base = ends[stop - 1]
+            start = stop
         _require(len(self.page_lengths) == npages)
+        self.leaves = list(zip(numbers, offsets))
+        self.rules = rules = []
+        self.lengths = lengths = sizes.tolist()
         heights = bytearray(nleaves)
-        for _ in range(nrules):
-            _require(pos < n and index[pos] in RULE)
-            fields = RULE[index[pos]]
-            pos += 1
-            _require(pos + fields.size <= n)
-            group = fields.unpack_from(index, pos)
-            pos += fields.size
-            _require(max(group) < len(self.lengths))
-            height = 1 + max(heights[x] for x in group)
-            _require(height <= 64)
-            heights.append(height)
-            self.rules.append(group)
-            self.lengths.append(sum(self.lengths[x] for x in group))
-        _require(pos == n and (self.lengths[-1] if self.lengths else 0) == self.size)
+        length_of, height_of = lengths.__getitem__, heights.__getitem__
+        try:
+            # A child outside the nodes read so far, an unknown rule size or a
+            # truncated record raises here instead of costing a test per rule.
+            for _ in range(nrules):
+                fields = RULE[index[pos]]
+                group = fields.unpack_from(index, pos + 1)
+                pos += 1 + fields.size
+                height = 1 + max(map(height_of, group))
+                if height > 64:
+                    raise IndexError
+                heights.append(height)
+                rules.append(group)
+                lengths.append(sum(map(length_of, group)))
+        except (LookupError, struct.error):
+            _require(False)
+        _require(pos == n and (lengths[-1] if lengths else 0) == self.size)
         self.height = heights[-1] if heights else 0
 
     def _load_page(self, number):
@@ -206,9 +225,11 @@ class Archive:
         self.file.close()
 
     def stats(self):
+        info = self._page.cache_info()
         return dict(original_bytes=self.size, sha256=self.digest.hex(), leaves=len(self.leaves),
                     rules=len(self.rules), height=self.height, pages=len(self.pages),
-                    unique_leaf_bytes=sum(self.page_lengths), line_aligned=self.line_aligned)
+                    unique_leaf_bytes=sum(self.page_lengths), line_aligned=self.line_aligned,
+                    cache_pages=info.maxsize, page_hits=info.hits, page_reads=info.misses)
 
     @cached_property
     def line_aligned(self):
@@ -239,9 +260,40 @@ class Archive:
                 return
             start -= length
 
+    @cached_property
+    def _spans(self):
+        """Start offset of every leaf within its page and the first leaf of every page."""
+        first = [0] * (len(self.pages) + 1)
+        for page, _ in self.leaves:
+            first[page + 1] += 1
+        for page in range(len(self.pages)):
+            first[page + 1] += first[page]
+        return [offset for _, offset in self.leaves], first
+
     def chunks(self):
-        if self.size:
-            yield from self._range(len(self.lengths) - 1, 0, self.size)
+        """Yield the whole file in order, in pieces of about 1 MiB."""
+        if not self.size:
+            return
+        # An explicit stack avoids one suspended generator per level for every line.
+        leaves, rules, lengths, page = self.leaves, self.rules, self.lengths, self._page
+        count = len(leaves)
+        stack = [len(lengths) - 1]
+        parts, pending = [], 0
+        while stack:
+            node = stack.pop()
+            if node >= count:
+                stack.extend(rules[node - count][::-1])
+                continue
+            number, offset = leaves[node]
+            length = lengths[node]
+            parts.append(page(number)[offset:offset + length])
+            pending += length
+            if pending >= 1024**2:
+                yield b"".join(parts)
+                parts.clear()
+                pending = 0
+        if parts:
+            yield b"".join(parts)
 
     def read(self, offset, length):
         if offset < 0 or length < 0 or offset + length > self.size:
@@ -272,11 +324,31 @@ class Archive:
         if not k or (b"\n" not in pattern and self.line_aligned):
             # A query with no possible boundary matches is an exact weighted sum.
             total = 0
-            for i, ((page, offset), weight) in enumerate(zip(self.leaves, self._weights)):
-                data = self._page(page)
-                end = offset + self.lengths[i]
-                found = hits(data[offset:end]) if overlaps else data.count(pattern, offset, end)
-                total += weight * found
+            weights, lengths = self._weights, self.lengths
+            starts, first = self._spans
+            for number in range(len(self.pages)):
+                data = self._page(number)
+                # No occurrence at all if even the non-overlapping count is zero.
+                estimate = data.count(pattern)
+                if not estimate:
+                    continue
+                low, high = first[number], first[number + 1]
+                if 4 * estimate > high - low:
+                    for i in range(low, high):
+                        offset = starts[i]
+                        end = offset + lengths[i]
+                        found = hits(data[offset:end]) if overlaps else data.count(pattern, offset, end)
+                        total += weights[i] * found
+                    continue
+                # Few hits in many lines. Locate each one and look up its line.
+                # The last line of a file may lack a newline, so a hit that runs
+                # past the end of its line joins two unrelated lines and is dropped.
+                pos = data.find(pattern)
+                while pos != -1:
+                    i = bisect_right(starts, pos, low, high) - 1
+                    if pos + k < starts[i] + lengths[i]:
+                        total += weights[i]
+                    pos = data.find(pattern, pos + 1)
             return total
 
         # Avoid retaining huge prefixes and suffixes for long multi-line queries.
@@ -313,8 +385,8 @@ class Archive:
         return counts[-1]
 
 
-def unpack(source, target):
-    with Archive(source) as archive, _new_file(target) as out:
+def unpack(source, target, cache_bytes=DEFAULT_CACHE):
+    with Archive(source, cache_bytes) as archive, _new_file(target) as out:
         digest = hashlib.sha256()
         for block in archive.chunks():
             digest.update(block)
@@ -335,14 +407,17 @@ def main():
             cmd.add_argument("length", type=int)
         if name in ("pack", "unpack", "read"):
             cmd.add_argument("output", type=Path)
+        if name != "pack":
+            cmd.add_argument("--cache-mib", type=int, default=DEFAULT_CACHE >> 20,
+                             help="RAM for decoded dictionary pages. Raise it if unpacking is slow")
     args = parser.parse_args()
     try:
         if args.action == "pack":
             pack(args.input, args.output)
         elif args.action == "unpack":
-            unpack(args.input, args.output)
+            unpack(args.input, args.output, args.cache_mib << 20)
         else:
-            with Archive(args.input) as archive:
+            with Archive(args.input, args.cache_mib << 20) as archive:
                 if args.action == "info":
                     print(json.dumps(archive.stats(), indent=2))
                 elif args.action == "count":

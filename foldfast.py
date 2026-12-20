@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import struct
 import sys
+import time
 import weakref
 import zlib
 from array import array
@@ -55,47 +56,72 @@ def _new(path):
         raise
 
 
+@lru_cache(maxsize=None)
+def _ramp(step, rows):
+    """step * row modulo 256 for rows 1 to rows - 1. At most 256 steps and 6 row counts."""
+    return bytes(step * row & 255 for row in range(1, rows))
+
+
+@lru_cache(maxsize=None)
+def _shift(start):
+    """Translation table that adds start modulo 256."""
+    return bytes((value + start) & 255 for value in range(256))
+
+
 def _unrows(payload):
-    """Portable inverse of the affine column predictor in foldrows.c."""
+    """Portable inverse of the affine column predictor in foldrows.c.
+
+    Whole columns and whole runs of stored bytes are copied at once, never
+    one byte per row.
+    """
     _check(4 <= len(payload) <= PAGE)
     width, ns, nd, ne = payload[:4]
     width = width or 256
     _check(width >= 8 and not (width & (width - 1)))
+    rows = PAGE // width
     i = 4 + width
     literal = i + 2 * ns + 2 * nd + 3 * ne
     _check(literal <= len(payload))
     base = payload[4:i]
-    result = bytearray(base * (PAGE // width))
+    result = bytearray(base * rows)
     spans = []
-    end = 0
+    count = end = 0  # stored bytes per row, end of the previous span
     for _ in range(ns):
         a, b = payload[i:i+2]
         _check(a >= end and a + b < width)
-        spans.append((a, b + 1))
+        spans.append((a, b + 1, count))
+        count += b + 1
         end = a + b + 1
         i += 2
-    _check(literal + sum(n for _, n in spans) * (PAGE // width - 1) == len(payload))
-    for row in range(width, PAGE, width):
-        for start, length in spans:
-            result[row+start:row+start+length] = payload[literal:literal+length]
-            literal += length
+    _check(literal + count * (rows - 1) == len(payload))
+    # Rows 1.. are stored one after another, count bytes each. Copy a narrow
+    # span column by column and a wide one row by row, whichever is fewer copies.
+    for start, length, offset in spans:
+        if length < rows:
+            for k in range(length):
+                result[width+start+k::width] = payload[literal+offset+k::count]
+        else:
+            source = literal + offset
+            for row in range(width + start, PAGE, width):
+                result[row:row+length] = payload[source:source+length]
+                source += count
     for _ in range(nd):
         column, step = payload[i:i+2]
         _check(column < width)
         i += 2
-        for r in range(1, PAGE // width):
-            result[r*width+column] = (base[column] + step*r) & 255
-    for _ in range(ne):
-        pos, value = struct.unpack_from("<HB", payload, i)
-        _check(pos < PAGE)
-        i += 3
+        result[width+column::width] = _ramp(step, rows).translate(_shift(base[column]))
+    patches = payload[i:literal]
+    _check(not ne or max(patches[1::3]) < PAGE >> 8)
+    for pos, value in struct.iter_unpack("<HB", patches):
         result[pos] = value
     return bytes(result)
 
 
+_WINDOW = {zstd.DecompressionParameter.window_log_max: 20}  # Built once. This runs per page.
+
+
 def _inflate(payload, length, dictionary=None):
-    decoder = zstd.ZstdDecompressor(zstd_dict=dictionary,
-        options={zstd.DecompressionParameter.window_log_max: 20})
+    decoder = zstd.ZstdDecompressor(zstd_dict=dictionary, options=_WINDOW)
     result = decoder.decompress(payload, length + 1)
     _check(len(result) == length and decoder.eof and not decoder.unused_data)
     return result
@@ -150,8 +176,13 @@ def _choose(group):
     return False, None, plain
 
 
-def build(source, target):
-    """Stream a source into a fresh image. Duplicate pages share one record."""
+def build(source, target, *, progress=None):
+    """Stream a source into a fresh image. Duplicate pages share one record.
+
+    progress(done, total) is called with source bytes before the first group and
+    after every group. An exception raised there stops the build, removes the
+    partial target and propagates, which is how a caller cancels.
+    """
     with Path(source).open("rb") as src, _new(target) as out:
         size = os.fstat(src.fileno()).st_size
         count = (size + PAGE - 1) // PAGE
@@ -160,7 +191,12 @@ def build(source, target):
         known = {}
         digest = hashlib.sha256()
         consumed = 0
-        while group := src.read(GROUP):
+        while True:
+            if progress is not None:
+                progress(consumed, size)
+            group = src.read(GROUP)
+            if not group:
+                break
             digest.update(group)
             consumed += len(group)
             rows, dictionary, encoder = _choose(group)
@@ -204,6 +240,9 @@ def build(source, target):
         out.write(pointers)
         out.flush()
         os.fsync(out.fileno())
+        stored = os.fstat(out.fileno()).st_size
+    return dict(pages=count, unique_pages=len(known), source_bytes=size, stored_bytes=stored,
+                source_sha256=digest.hexdigest())
 
 
 class Image(io.RawIOBase):
@@ -292,7 +331,9 @@ class Image(io.RawIOBase):
         self._dict_reads += 1
         # One dictionary is transient if the user-configured budget cannot hold it.
         if self._budget >= DICTIONARY:
-            limit = max(1, self._budget // (4 * DICTIONARY))
+            # A quarter of the budget at most, but never more slots than the
+            # 4 MiB groups a writer could have given a dictionary each.
+            limit = max(1, min(self._budget // (4 * DICTIONARY), -(-self.size // GROUP)))
             if not self._refs:
                 # Reserve dictionary space only on first use, once per image.
                 self._set_cache(self._budget - limit * DICTIONARY)
@@ -369,24 +410,60 @@ class Image(io.RawIOBase):
                     dictionaries_loaded=self._dict_reads, native_rows=bool(native),
                     native_pages=bool(self._codec), low_memory=self._low)
 
-    def _stream(self, out=None):
+    def _stream(self, out=None, progress=None):
         if self.closed:
             raise ValueError("Closed image")
         digest = hashlib.sha256()
         for page, pointer in enumerate(self._index):
+            if progress is not None and not page & 255:
+                progress(page * PAGE, self.size)
             data = self._decode(pointer, min(PAGE, self.size-page*PAGE))
             digest.update(data)
             if out is not None:
                 out.write(data)
         _check(digest.digest() == self.digest)
+        if progress is not None:
+            progress(self.size, self.size)
         return digest.hexdigest()
 
-    def verify(self):
-        return self._stream()
+    def verify(self, progress=None):
+        """Decode every page and compare the SHA-256 of the whole file.
 
-    def export(self, target):
+        progress(done, total) is called about once per MiB. Raise from it to stop.
+        """
+        return self._stream(None, progress)
+
+    def export(self, target, progress=None):
+        """Write the original bytes to a new file. A failure removes the partial file."""
         with _new(target) as out:
-            return self._stream(out)
+            return self._stream(out, progress)
+
+    def layout(self):
+        """Count the stored records of each kind and their payload bytes.
+
+        Reads one six-byte header per stored page. Duplicate pages count once.
+        """
+        if self.closed:
+            raise ValueError("Closed image")
+        names = ("raw", "zstd", "rows", "shared")
+        counts, sizes = [0] * 4, [0] * 4
+        buf, dictionaries = self._mapping, set()
+        for pointer in sorted(set(self._index)):
+            _check(self._start <= pointer <= self._stored-RECORD.size)
+            if self._low:
+                self._fp.seek(pointer)
+                buf, pointer = self._fp.read(RECORD.size + REF.size), 0
+            code = RECORD.unpack_from(buf, pointer)[0]
+            kind, n = code >> 13, code & 8191
+            _check(kind < 4 and len(buf) >= pointer + RECORD.size + (REF.size if kind == SHARED else 0))
+            if kind == SHARED:
+                dictionaries.add(REF.unpack_from(buf, pointer + RECORD.size)[0])
+                n -= REF.size
+            counts[kind] += 1
+            sizes[kind] += n
+        return dict(pages=self.pages, stored_pages=sum(counts), dictionaries=len(dictionaries),
+                    records=dict(zip(names, counts)), payload_bytes=dict(zip(names, sizes)),
+                    index_bytes=self._start, stored_bytes=self._stored)
 
     def readable(self):
         return True
@@ -439,28 +516,65 @@ class Image(io.RawIOBase):
         super().close()
 
 
+def _meter(label):
+    """Return a progress callback that redraws one line on an interactive terminal."""
+    if not sys.stderr.isatty():
+        return None
+    started = shown = time.monotonic()
+
+    def show(done, total):
+        nonlocal shown
+        now = time.monotonic()
+        if done < total and now - shown < 0.2:
+            return
+        shown = now
+        speed = done / MIB / max(now - started, 1e-9)
+        print(f"\r{label}  {100 * done / total if total else 100:5.1f}%   "
+              f"{done / MIB:,.0f} / {total / MIB:,.0f} MiB   {speed:,.0f} MiB/s  ",
+              end="\n" if done >= total else "", file=sys.stderr, flush=True)
+
+    return show
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    for name in ("build", "verify", "export", "info"):
+    for name in ("build", "verify", "export", "info", "read"):
         cmd = commands.add_parser(name)
         cmd.add_argument("source", type=Path)
-        if name in ("build", "export"):
+        if name == "read":
+            cmd.add_argument("offset", type=int)
+            cmd.add_argument("length", type=int)
+        if name in ("build", "export", "read"):
             cmd.add_argument("target", type=Path)
         if name != "build":
             cmd.add_argument("--low-memory", action="store_true")
+        if name == "info":
+            cmd.add_argument("--layout", action="store_true",
+                             help="Also count the stored records of each kind")
     args = parser.parse_args()
     try:
         if args.action == "build":
-            build(args.source, args.target)
-        else:
-            with Image(args.source, low_memory=args.low_memory) as f:
-                if args.action == "verify":
-                    print(f.verify())
-                elif args.action == "export":
-                    print(f.export(args.target))
-                else:
-                    print(json.dumps(f.stats(), indent=2))
+            print(json.dumps(build(args.source, args.target, progress=_meter("build"))))
+            return
+        with Image(args.source, low_memory=args.low_memory) as f:
+            if args.action == "verify":
+                print(f.verify(_meter("verify")))
+            elif args.action == "export":
+                print(f.export(args.target, _meter("export")))
+            elif args.action == "read":
+                if args.offset < 0 or args.length < 0 or args.offset + args.length > f.size:
+                    raise ValueError("Invalid read range")
+                with _new(args.target) as out:
+                    for start in range(0, args.length, MIB):
+                        out.write(f.read_at(args.offset + start, min(MIB, args.length - start)))
+            else:
+                stats = f.stats()
+                if args.layout:
+                    stats["layout"] = f.layout()
+                print(json.dumps(stats, indent=2))
+    except KeyboardInterrupt:
+        parser.exit(130, "\nStopped. No partial output was kept.\n")
     except (ValueError, OSError, zstd.ZstdError) as exc:
         parser.error(str(exc))
 

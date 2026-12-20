@@ -11,9 +11,10 @@ import re
 import struct
 import sys
 from array import array
+from collections import OrderedDict
 from contextlib import contextmanager
 from functools import lru_cache
-from itertools import islice
+from itertools import chain, islice
 from typing import NamedTuple
 
 from foldfast import Image, _new
@@ -34,10 +35,13 @@ PREFIX = struct.Struct("<8sI")   # magic, length of UTF-8 JSON column names
 FIELD = struct.Struct("<qB")     # signed base, number of unsigned bit planes
 TOTAL = struct.Struct("<Q")      # total rows, then SHA-256 of all preceding bytes
 MAX_SCHEMA = 65536
+DEFAULT_CACHE = 16 << 20         # decoded bit planes kept between queries
+GROUP_LIMIT = 4096               # distinct keys one grouped query may return
 LOW, HIGH = -(1 << 63), (1 << 63) - 1
 EQ, NE, LT, GE = range(4)
 OPS = {"==": EQ, "!=": NE, "<": LT, ">=": GE, "<=": LT, ">": GE}
 DECIMAL = re.compile(r"[+-]?[0-9]+")
+BREAK = re.compile(r"\r\n|\r|\n")
 LOG = re.compile(r"FoldRAM  DEMO  \|  row (\d+)  \|  stream (\d+)  \|  level (\d+)  \|  OK *")
 
 
@@ -45,6 +49,14 @@ class Field(NamedTuple):
     base: int
     bits: int
     offset: int
+
+
+class TooManyGroups(ValueError):
+    """A grouped query met more distinct keys than its limit allows."""
+
+    def __init__(self, limit):
+        super().__init__(f"More than {limit} groups. Filter the rows or raise the limit")
+        self.limit = limit
 
 
 def _names(columns):
@@ -75,13 +87,13 @@ def _storage(bits):
     return "B" if bits <= 8 else "H" if bits <= 16 else "I" if bits <= 32 else "Q"
 
 
-def _encode(values):
-    base = min(values)
-    bits = (max(values) - base).bit_length()
+def _encode(values, base, top):
+    """Planes of one column block whose least and greatest values are known."""
+    bits = (top - base).bit_length()
     yield FIELD.pack(base, bits)
     if not bits:
         return
-    deltas = array(_storage(bits), (x - base for x in values))
+    deltas = array(_storage(bits), [x - base for x in values] if base else values)
     if sys.byteorder != "little":
         deltas.byteswap()
     data = deltas.tobytes()
@@ -90,6 +102,63 @@ def _encode(values):
         group = _transpose(data[start // 8::deltas.itemsize].ljust(padded, b"\0"))
         for i in range(min(bits - start, 8)):
             yield group[i::8]
+
+
+def _ranged(flat, width):
+    """Split a row-major list of integers into columns with their least and greatest value."""
+    columns = [flat[col::width] for col in range(width)]
+    spans = [(min(values), max(values)) for values in columns]
+    if all(LOW <= low and high <= HIGH for low, high in spans):
+        return [(values, low, high) for values, (low, high) in zip(columns, spans)]
+
+
+def _columns(batch, width, first):
+    """Check one block of integer rows and return it column by column."""
+    if set(map(type, batch)) == {tuple} and set(map(len, batch)) == {width}:
+        # One pass per test over the whole block instead of a loop per value.
+        flat = list(chain.from_iterable(batch))
+        if set(map(type, flat)) == {int} and (columns := _ranged(flat, width)):
+            return columns
+    for number, row in enumerate(batch, first):
+        if (not isinstance(row, tuple) or len(row) != width
+                or any(type(v) is not int or not LOW <= v <= HIGH for v in row)):
+            raise ValueError(f"Row {number} must contain {width} signed 64-bit integers")
+    return _ranged([v for row in batch for v in row], width)
+
+
+def _csv_columns(batch, width, first, line):
+    """Convert one block of CSV records. `line` is the reader's count before the block."""
+    if set(map(len, batch)) == {width}:
+        flat = list(chain.from_iterable(batch))
+        text = "".join(flat)
+        # int() also takes digit separators and non-ASCII digits. Without those,
+        # what it accepts is exactly optional space, a sign and ASCII digits.
+        if text.isascii() and "_" not in text:
+            try:
+                columns = _ranged(list(map(int, flat)), width)
+            except ValueError:
+                columns = None
+            if columns:
+                return columns
+    # Uncommon input or an error. Repeat the block one record at a time so the
+    # first bad record is reported with the line number csv.reader had there.
+    return _columns(_csv_rows(batch, line), width, first)
+
+
+def _csv_rows(batch, line):
+    """Convert CSV records one by one and name the line of the first bad cell.
+
+    `line` is the reader's count before the first record. A quoted cell may
+    span lines, so each record adds one plus the line breaks inside its cells.
+    """
+    rows = []
+    for row in batch:
+        line += 1 + sum(len(BREAK.findall(cell)) for cell in row)
+        values = [cell.strip() for cell in row]
+        if any(not DECIMAL.fullmatch(v) for v in values):
+            raise ValueError(f"Expected decimal integers at CSV line {line}")
+        rows.append(tuple(map(int, values)))
+    return rows
 
 
 def _blocks(rows, width, *, from_csv=False):
@@ -105,19 +174,28 @@ def _blocks(rows, width, *, from_csv=False):
                 return
             first += n
             del data
-    if from_csv:
-        rows = _integers(rows)
-    # An input iterator may reuse a mutable list as its row buffer.
-    source = (tuple(row) if isinstance(row, list) else row for row in rows)
+    # csv.reader makes a new list per record. Any other iterator may reuse a
+    # mutable list as its row buffer, so those rows are copied as they arrive.
+    source = rows if from_csv else (tuple(row) if isinstance(row, list) else row for row in rows)
     first = 1
-    while batch := list(islice(source, BLOCK_ROWS)):
-        for number, row in enumerate(batch, first):
-            if (not isinstance(row, tuple) or len(row) != width
-                    or any(type(v) is not int or not LOW <= v <= HIGH for v in row)):
-                raise ValueError(f"Row {number} must contain {width} signed 64-bit integers")
-        yield len(batch), (data for col in range(width) for data in _encode([row[col] for row in batch]))
+    while True:
+        line = rows.line_num if from_csv else 0
+        batch = []
+        try:
+            batch.extend(islice(source, BLOCK_ROWS))
+        except Exception:
+            # The source failed part-way through the block. The records before
+            # that point are in the list. A bad cell among them comes first in
+            # the file, so it is reported instead, as when reading row by row.
+            if from_csv:
+                _csv_rows(batch, line)
+            raise
+        if not batch:
+            return
+        columns = _csv_columns(batch, width, first, line) if from_csv else _columns(batch, width, first)
+        yield len(batch), (data for column in columns for data in _encode(*column))
         first += len(batch)
-        del batch
+        del batch, columns
 
 
 def _write_table(target, columns, blocks):
@@ -182,14 +260,6 @@ def _text(path):
             yield f
 
 
-def _integers(reader):
-    for row in reader:
-        values = [cell.strip() for cell in row]
-        if any(not DECIMAL.fullmatch(v) for v in values):
-            raise ValueError(f"Expected decimal integers at CSV line {reader.line_num}")
-        yield tuple(map(int, values))
-
-
 def _log_rows(f):
     for i, line in enumerate(f, 1):
         match = LOG.fullmatch(line.rstrip("\r\n"))
@@ -247,32 +317,27 @@ def _compare(planes, key, op, full):
     return less if op == LT else full ^ less
 
 
-def _aggregate(data, n, x, y, plan):
-    """Return count, sum X, min X, max X, sum Y, sum XY in offset space."""
-    stride = (n + 63) // 64 * 8
-    full = (1 << n) - 1
-    cache = {}
-
-    def planes(offset, bits):
-        if (offset, bits) not in cache:
-            cache[offset, bits] = tuple(
-                int.from_bytes(data[p:p+stride], "little") & full
-                for p in range(offset, offset + bits * stride, stride))
-        return cache[offset, bits]
-
-    mask = full
+def _select(planes, n, plan):
+    """Rows of one block that pass every filter, as one bit per row."""
+    mask = full = (1 << n) - 1
     for offset, bits, op, key in plan:
         mask &= _compare(planes(offset, bits), key, op, full)
         if not mask:
-            return (0,) * 6
-    xs = planes(x.offset, x.bits)
-    ys = planes(y.offset, y.bits) if y is not None else ()
+            break
+    return mask
+
+
+def _reduce(mask, xs, ys):
+    """Return count, sum X, min X, max X, sum Y, sum XY in offset space."""
+    if not mask:
+        return (0,) * 6
     lo = hi = sx = sy = sxy = 0
     small = large = mask
     for i in reversed(range(len(xs))):
         a = xs[i]
-        if zeros := small & (full ^ a):
-            small = zeros
+        ones = small & a
+        if ones != small:
+            small ^= ones
         else:
             lo |= 1 << i
         if ones := large & a:
@@ -285,6 +350,53 @@ def _aggregate(data, n, x, y, plan):
     if ys:
         sy = sum((mask & b).bit_count() << j for j, b in enumerate(ys))
     return mask.bit_count(), sx, lo, hi, sy, sxy
+
+
+def _split(mask, planes, limit):
+    """Partition the selected rows by the value of a column, one mask per value."""
+    parts = [(mask, 0)]
+    for bit in reversed(range(len(planes))):
+        plane = planes[bit]
+        divided = []
+        for rows, value in parts:
+            ones = rows & plane
+            if ones != rows:
+                divided.append((rows ^ ones, value))
+            if ones:
+                divided.append((ones, value | 1 << bit))
+        if len(divided) > limit:
+            raise TooManyGroups(limit)
+        parts = divided
+    return parts
+
+
+class _Total:
+    """Combine per-block results. Signed bases and wide sums use Python integers."""
+    __slots__ = ("count", "sum", "dot", "min", "max")
+
+    def __init__(self):
+        self.count = self.sum = self.dot = 0
+        self.min = self.max = None
+
+    def add(self, result, x, y):
+        hits, sx, lo, hi, sy, sxy = result
+        if not hits:
+            return
+        self.count += hits
+        subtotal = x.base * hits + sx
+        self.sum += subtotal
+        if y is not None:
+            self.dot += y.base * subtotal + x.base * sy + sxy
+        if self.min is None or x.base + lo < self.min:
+            self.min = x.base + lo
+        if self.max is None or x.base + hi > self.max:
+            self.max = x.base + hi
+
+    def result(self, with_dot):
+        result = dict(count=self.count, sum=self.sum, min=self.min, max=self.max)
+        if with_dot:
+            result["dot"] = self.dot
+        return result
 
 
 def _expand(data, n, field):
@@ -308,10 +420,19 @@ def _expand(data, n, field):
 
 
 class Table:
-    """Immutable, read-only integer table. Opening verifies the compressed bytes."""
+    """Immutable, read-only integer table. Opening verifies the compressed bytes.
 
-    def __init__(self, path):
+    Queries that fall back to Python turn bit planes into integers. cache_bytes
+    bounds how many of those stay in RAM for the next query, counted as file bytes.
+    """
+
+    def __init__(self, path, cache_bytes=DEFAULT_CACHE):
         self._data = None
+        if not isinstance(cache_bytes, int) or cache_bytes < 0:
+            raise ValueError("Invalid cache budget")
+        self._budget = cache_bytes
+        self._decoded = OrderedDict()
+        self._held = self._hits = self._loads = 0
         with Path(path).open("rb") as f:
             if os.fstat(f.fileno()).st_size < PREFIX.size + TOTAL.size + 32:
                 raise ValueError("Truncated FRQ")
@@ -360,46 +481,121 @@ class Table:
             raise ValueError(f"Unknown column: {name!r}")
         return self.columns.index(name)
 
+    def _planes(self, n):
+        """Return a loader of one block's planes as integers, by offset and width."""
+        data, decoded = self._data, self._decoded
+        stride = (n + 63) // 64 * 8
+        full = (1 << n) - 1
+
+        def planes(offset, bits):
+            # A column block is identified by where its planes start in the file.
+            found = decoded.get(offset)
+            if found is not None:
+                decoded.move_to_end(offset)
+                self._hits += 1
+                return found[0]
+            found = tuple(int.from_bytes(data[p:p+stride], "little") & full
+                          for p in range(offset, offset + bits * stride, stride))
+            self._loads += 1
+            size = bits * stride
+            if size <= self._budget:
+                decoded[offset] = found, size
+                self._held += size
+                while self._held > self._budget:
+                    self._held -= decoded.popitem(last=False)[1][1]
+            return found
+
+        return planes
+
+    def _conditions(self, where):
+        conditions = []
+        for name, op, value in where:
+            if op not in OPS or type(value) is not int:
+                raise ValueError("Expected ==, !=, <, <=, > or >= and an integer")
+            conditions.append((self._column(name), OPS[op], value + (op in ("<=", ">"))))
+        return conditions
+
+    def stats(self):
+        if self._data is None:
+            raise ValueError("Closed FRQ")
+        return dict(columns=self.columns, rows=self.row_count, blocks=len(self._blocks),
+                    bytes=len(self._data), native=bool(native), cache_bytes=self._budget,
+                    plane_bytes=self._held, plane_hits=self._hits, plane_loads=self._loads)
+
     def query(self, column, *, where=(), multiply=None):
         """Aggregate column under AND filters. Optional dot = sum(column * multiply)."""
         if self._data is None:
             raise ValueError("Closed FRQ")
         xi = self._column(column)
         yi = self._column(multiply) if multiply is not None else None
-        conditions = []
-        for name, op, value in where:
-            if op not in OPS or type(value) is not int:
-                raise ValueError("Expected ==, !=, <, <=, > or >= and an integer")
-            conditions.append((self._column(name), OPS[op], value + (op in ("<=", ">"))))
-        count = total = dot = 0
-        minimum = maximum = None
+        conditions = self._conditions(where)
+        total = _Total()
         for n, fields in self._blocks:
             plan = _filters(fields, conditions)
             if plan is None:
                 continue
             x = fields[xi]
             y = fields[yi] if yi is not None else None
-            result = None
             if native is not None and len(plan) <= 64 and x.bits + (y.bits if y else 0) <= 48:
                 result = native.aggregate(self._data, n, x.offset, x.bits,
                                           y.offset if y else 0, y.bits if y else 0, plan)
-            if result is None:
-                result = _aggregate(self._data, n, x, y, plan)
-            hits, sx, lo, hi, sy, sxy = result
-            if hits:
-                count += hits
-                subtotal = x.base * hits + sx
-                total += subtotal
-                if y is not None:
-                    dot += y.base * subtotal + x.base * sy + sxy
-                if minimum is None or x.base + lo < minimum:
-                    minimum = x.base + lo
-                if maximum is None or x.base + hi > maximum:
-                    maximum = x.base + hi
-        result = dict(count=count, sum=total, min=minimum, max=maximum)
-        if yi is not None:
-            result["dot"] = dot
-        return result
+            else:
+                planes = self._planes(n)
+                mask = _select(planes, n, plan)
+                if not mask:
+                    continue
+                result = _reduce(mask, planes(x.offset, x.bits),
+                                 planes(y.offset, y.bits) if y is not None else ())
+            total.add(result, x, y)
+        return total.result(yi is not None)
+
+    def group(self, by, column, *, where=(), multiply=None, limit=GROUP_LIMIT):
+        """Aggregate column once per distinct value of `by`, lowest key first.
+
+        Rows are split on the bit planes of `by` and never rebuilt. The result
+        maps each key to the same statistics as query(). A column with more than
+        `limit` distinct values among the selected rows raises ValueError.
+        """
+        if self._data is None:
+            raise ValueError("Closed FRQ")
+        if type(limit) is not int or limit < 1:
+            raise ValueError("Expected a positive group limit")
+        gi, xi = self._column(by), self._column(column)
+        yi = self._column(multiply) if multiply is not None else None
+        conditions = self._conditions(where)
+        totals = {}
+        for n, fields in self._blocks:
+            plan = _filters(fields, conditions)
+            if plan is None:
+                continue
+            g, x = fields[gi], fields[xi]
+            y = fields[yi] if yi is not None else None
+            planes = self._planes(n)
+            selected = _select(planes, n, plan)
+            if not selected:
+                continue
+            parts = _split(selected, planes(g.offset, g.bits), limit)
+            # The C kernel takes filters, not a row mask. One more equality
+            # filter per key is still much cheaper than reducing in Python.
+            fast = native is not None and len(plan) < 64 and x.bits + (y.bits if y else 0) <= 48
+            xs = ys = ()
+            if not fast:
+                xs = planes(x.offset, x.bits)
+                ys = planes(y.offset, y.bits) if y is not None else ()
+            for mask, value in parts:
+                if fast:
+                    result = native.aggregate(self._data, n, x.offset, x.bits,
+                                              y.offset if y else 0, y.bits if y else 0,
+                                              plan + [(g.offset, g.bits, EQ, value)])
+                else:
+                    result = _reduce(mask, xs, ys)
+                key = g.base + value
+                if key not in totals:
+                    if len(totals) >= limit:
+                        raise TooManyGroups(limit)
+                    totals[key] = _Total()
+                totals[key].add(result, x, y)
+        return {key: totals[key].result(yi is not None) for key in sorted(totals)}
 
     def rows(self):
         """Reconstruct integer tuples in original order, one block at a time."""
@@ -416,6 +612,8 @@ class Table:
 
     def close(self):
         if self._data is not None:
+            self._decoded.clear()
+            self._held = 0
             self._data.close()
             self._data = None
 
@@ -440,6 +638,10 @@ def main():
             cmd.add_argument("column")
             cmd.add_argument("--where", action="append", nargs=3, metavar=("COLUMN", "OP", "VALUE"), default=[])
             cmd.add_argument("--multiply", help="Also compute sum(column * MULTIPLY)")
+            cmd.add_argument("--group-by", metavar="COLUMN",
+                             help="Print one result per distinct value of COLUMN")
+            cmd.add_argument("--group-limit", type=int, default=GROUP_LIMIT, metavar="N",
+                             help="Refuse to return more than N groups")
     args = parser.parse_args()
     try:
         if args.action == "build":
@@ -454,7 +656,14 @@ def main():
                               bytes=args.source.stat().st_size, native=bool(native))
             else:
                 where = [(col, op, int(v)) for col, op, v in args.where]
-                result = table.query(args.column, where=where, multiply=args.multiply)
+                if args.group_by is None:
+                    result = table.query(args.column, where=where, multiply=args.multiply)
+                else:
+                    groups = table.group(args.group_by, args.column, where=where,
+                                         multiply=args.multiply, limit=args.group_limit)
+                    # A column may itself be called count or sum, so the value has a fixed name.
+                    result = dict(by=args.group_by,
+                                  groups=[dict(key=key, **stats) for key, stats in groups.items()])
             print(json.dumps(result, ensure_ascii=False))
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
