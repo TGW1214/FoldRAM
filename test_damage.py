@@ -14,6 +14,7 @@ from pathlib import Path
 
 import fold
 import foldfast
+import foldfind
 import foldmatrix
 import foldquery
 import foldram
@@ -64,13 +65,19 @@ class DamageTests(unittest.TestCase):
         cls.data = (b"".join(records(8 << (i % 6), i) for i in range(24)) + rng.randbytes(5 * PAGE)
                     + bytes(3 * PAGE) + b"".join(text + str(i).encode() for i in range(12)) + b"tail")
         cls.lines = b"".join(b"line %d of text\n" % (i % 400) for i in range(9000)) + b"end"
+        # Enough different lines for more dictionary pages than the smallest cache holds.
+        cls.wide = b"".join(b"%06d %s\n" % (i, rng.randbytes(40).hex().encode()) for i in range(9000))
+        cls.needle = text[100:120]
+        cls.hits = [at for at in range(len(cls.data)) if cls.data.startswith(cls.needle, at)]
         cls.table = [(i % 13 - 4, i * 7 % 1000, -(i % 3)) for i in range(70000)]
         (cls.folder / "data").write_bytes(cls.data)
         (cls.folder / "lines").write_bytes(cls.lines)
+        (cls.folder / "wide").write_bytes(cls.wide)
         foldfast.build(cls.folder / "data", cls.folder / "good.frx")
         foldram.create(cls.folder / "data", cls.folder / "good.fram", block_size=16384)
         foldquery.build_rows(cls.folder / "good.frq", ("a", "b", "c"), cls.table)
         fold.pack(cls.folder / "lines", cls.folder / "good.fold")
+        fold.pack(cls.folder / "wide", cls.folder / "wide.fold")
 
     def attack(self, good, check, seed):
         """Return how many damaged copies were refused. The rest read back unchanged."""
@@ -101,6 +108,8 @@ class DamageTests(unittest.TestCase):
                             start = rng.randrange(image.size)
                             count = min(rng.randrange(1, 3 * PAGE), image.size - start)
                             self.assertEqual(image.read_at(start, count), self.data[start:start + count])
+                        # A search either meets the damage or finds exactly the original places.
+                        self.assertEqual(list(foldfind.positions(image, self.needle)), self.hits)
                     image.layout()
                     self.assertEqual(image.verify(), expected)
 
@@ -116,6 +125,7 @@ class DamageTests(unittest.TestCase):
                         start = rng.randrange(store.size)
                         count = min(rng.randrange(1, 70000), store.size - start)
                         self.assertEqual(store.read_at(start, count), self.data[start:start + count])
+                    self.assertEqual(foldfind.count(store, self.needle), len(self.hits))
                 self.assertEqual(store.verify(), expected)
 
         self.attack(self.folder / "good.fram", check, 2)
@@ -138,6 +148,14 @@ class DamageTests(unittest.TestCase):
                 self.assertEqual(archive.read(0, archive.size), self.lines)
 
         self.attack(self.folder / "good.fold", check, 4)
+
+    def test_fold_restored_in_batches(self):
+        def check(path, rng):
+            with fold.Archive(path, cache_bytes=0) as archive:
+                self.assertEqual(b"".join(archive.chunks()), self.wide)
+                self.assertGreater(archive.stats()["batch_page_reads"], len(archive.pages))
+
+        self.attack(self.folder / "wide.fold", check, 6)
 
     def test_fmx(self):
         payload = foldmatrix.read_model(HERE / "digits.fmx")
