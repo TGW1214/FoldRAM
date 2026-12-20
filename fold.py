@@ -465,6 +465,8 @@ def main():
                 else:
                     with _new_file(args.output) as out:
                         out.write(archive.read(args.offset, args.length))
+    except KeyboardInterrupt:
+        raise SystemExit(130)
     except (OSError, ValueError, zstd.ZstdError) as exc:
         parser.error(str(exc))
 

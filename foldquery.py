@@ -479,14 +479,9 @@ class _Total:
         return result
 
 
-def _expand(data, n, field, chosen=None):
-    """Inverse bit transpose, used only for explicit row access and CSV export.
-
-    `chosen` has one byte per row, nonzero for the rows to return.
-    """
-    base, bits, offset = field
-    if not bits:
-        return [base] * (n if chosen is None else n - chosen.count(0))
+def _deltas(data, n, field):
+    """Inverse bit transpose of one column block: every value minus the base, padded to 64 rows."""
+    _, bits, offset = field
     stride = (n + 63) // 64 * 8
     values = array(_storage(bits))
     raw = bytearray(stride * 8 * values.itemsize)
@@ -499,7 +494,33 @@ def _expand(data, n, field, chosen=None):
     values.frombytes(raw)
     if sys.byteorder != "little":
         values.byteswap()
+    return values
+
+
+def _expand(data, n, field, chosen=None):
+    """One column block as integers, used only for explicit row access and CSV export.
+
+    `chosen` has one byte per row, nonzero for the rows to return.
+    """
+    base, bits, _ = field
+    if not bits:
+        return [base] * (n if chosen is None else n - chosen.count(0))
+    values = _deltas(data, n, field)
     return [base + v for v in (values[:n] if chosen is None else compress(values, chosen))]
+
+
+def _texts(data, n, field, chosen=None):
+    """One column block as decimal text for CSV.
+
+    A column with few possible values per block looks each one up in a table of
+    its texts, which is quicker than converting every row.
+    """
+    base, bits, _ = field
+    if not bits or 4 << bits > n:
+        return map(str, _expand(data, n, field, chosen))
+    table = [str(value) for value in range(base, base + (1 << bits))]
+    values = _deltas(data, n, field)
+    return map(table.__getitem__, values[:n] if chosen is None else compress(values, chosen))
 
 
 class Table:
@@ -762,7 +783,8 @@ class Table:
             raise ValueError("Closed FRQ")
         return self._rows(self._conditions(where))
 
-    def _rows(self, conditions):
+    def _chosen(self, conditions):
+        """Yield (rows, fields, selector) for every block that has a row passing the filters."""
         for n, fields in self._blocks:
             chosen = None
             if conditions:
@@ -774,15 +796,25 @@ class Table:
                     continue
                 if mask != (1 << n) - 1:
                     chosen = f"{mask:0{n}b}"[::-1].encode().translate(PICK)
+            yield n, fields, chosen
+
+    def _rows(self, conditions):
+        for n, fields, chosen in self._chosen(conditions):
             yield from zip(*(_expand(self._data, n, col, chosen) for col in fields))
 
     def export(self, target, where=()):
         """Write the table, or the rows that pass the filters, as CSV with a header."""
-        rows = self.rows(where)     # Reads the filters once and refuses a bad one before the file exists.
+        if self._data is None:
+            raise ValueError("Closed FRQ")
+        conditions = self._conditions(where)    # Read once, and refused before the file exists.
         with _new(target) as out, io.TextIOWrapper(out, encoding="utf-8", newline="") as text:
-            w = csv.writer(text)
-            w.writerow(self.columns)
-            w.writerows(rows)
+            csv.writer(text).writerow(self.columns)
+            # Integers need no quoting, so the lines are joined directly. The bytes
+            # are those csv.writer would produce.
+            for n, fields, chosen in self._chosen(conditions):
+                columns = [_texts(self._data, n, col, chosen) for col in fields]
+                text.write("\r\n".join(map(",".join, zip(*columns))))
+                text.write("\r\n")
 
     def close(self):
         if self._data is not None:
@@ -856,6 +888,8 @@ def main():
                         ranked(dict(key=key, **stats), where + [(args.group_by, "==", key)])
                         for key, stats in groups.items()])
             print(json.dumps(result, ensure_ascii=False))
+    except KeyboardInterrupt:
+        raise SystemExit(130)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
 

@@ -1,6 +1,7 @@
 """Cross-check direct FRQ queries against an independent row-by-row oracle."""
 
 import csv
+import io
 import json
 import math
 import operator
@@ -214,6 +215,32 @@ class QueryTests(unittest.TestCase):
                     self.assertFalse(self.out.exists())
                     with self.assertRaises(ValueError):
                         t.rows(bad)     # Refused before the first row is asked for.
+
+    def test_export_writes_the_bytes_csv_writer_would(self):
+        rng = random.Random(44)
+        cols = ("narrow", "wide, with a comma", "constant", "signed", "id")
+        rows = [(rng.randrange(7), rng.choice((LOW, HIGH, 0, -1)), 42, rng.randrange(-5000, 5000), i)
+                for i in range(BLOCK_ROWS + 300)]
+        build_rows(self.frq, cols, iter(rows))
+        with Table(self.frq) as t:
+            for where in ([], [("narrow", "in", [2, 5]), ("signed", "<", 0)], [("id", ">=", BLOCK_ROWS - 2)],
+                          [("id", "<", 0)]):
+                expected = io.StringIO(newline="")
+                writer = csv.writer(expected)
+                writer.writerow(cols)
+                writer.writerows(reference_rows(cols, rows, where))
+                self.out.unlink(missing_ok=True)
+                t.export(self.out, where)
+                with self.subTest(where=where):
+                    self.assertEqual(self.out.read_bytes(), expected.getvalue().encode("utf-8"))
+        build_rows(self.frq.with_name("one.frq"), ("only",), [(i % 3 - 1,) for i in range(1000)])
+        with Table(self.frq.with_name("one.frq")) as t:
+            self.out.unlink()
+            t.export(self.out)
+            self.assertEqual(self.out.read_bytes(), b"only\r\n" + b"".join(b"%d\r\n" % (i % 3 - 1) for i in range(1000)))
+        with self.assertRaises(ValueError):
+            t.export(self.out.with_name("closed.csv"))
+        self.assertFalse(self.out.with_name("closed.csv").exists())
 
     def test_lists_of_values_filter_like_the_row_oracle_in_both_engines(self):
         rng = random.Random(31)
