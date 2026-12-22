@@ -1,5 +1,9 @@
 # FoldRAM 2
 
+> **Research branch · 研究用ブランチ**  [FRX vocabulary-based dictionary retraining / 語彙による辞書再学習](research/vocabulary/README.md) · [Download this branch / 実験版 ZIP](https://github.com/TGW1214/FoldRAM/archive/refs/heads/codex/vocabulary-retraining.zip)
+>
+> The experiment runs in `research/vocabulary/`. The root application and the main ZIP below are unchanged.  実験は専用フォルダーで実行します。下記の main 版 ZIP には含まれません。
+
 [English](#english) · [日本語](#日本語) · [Download current source and demos / 最新版 ZIP](https://github.com/TGW1214/FoldRAM/archive/refs/heads/main.zip) · [Older v2.0.0 release](https://github.com/TGW1214/FoldRAM/releases/tag/v2.0.0)
 
 Read individual pages of a compressed file, query bit-packed integer columns and run a small neural network with one-bit weights.

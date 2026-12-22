@@ -1,0 +1,5 @@
+/fresh*/
+*.dicts
+*.vocab
+*.lock
+FoldRAM-learning.json
